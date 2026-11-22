@@ -1,0 +1,850 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 4.1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerified() && request.auth.token.email is string && request.auth.token.email.lower() == 'nitin7170@gmail.com';
+    }
+
+    function adminDocExists() {
+      return exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function adminDocData() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
+    }
+
+    function isActiveAdmin() {
+      return adminDocExists() && adminDocData().active == true;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (isVerified() && isActiveAdmin() && adminDocData().role == 'SUPER_ADMIN');
+    }
+
+    function hasRole(roles) {
+      return isSuperAdmin() || (isVerified() && isActiveAdmin() && adminDocData().role in roles);
+    }
+
+    function isAdmin() {
+      return hasRole(['SUPER_ADMIN', 'HR_ADMIN', 'ACCOUNTS_ADMIN', 'ATTENDANCE_ADMIN']);
+    }
+
+    function isStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isNum(val) {
+      return val is number;
+    }
+
+    function isValidAdminEmails(arr) {
+      return arr is list && arr.size() <= 10 && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // Cost-safe list evaluation (zero get()/exists() calls inside list)
+    function canListAdminScoped() {
+      return isBootstrappedSuperAdmin() || (
+        isVerified() &&
+        resource.data.adminEmails is list &&
+        request.auth.token.email in resource.data.adminEmails
+      );
+    }
+
+    function canListEmployeeOrAdmin() {
+      return isBootstrappedSuperAdmin() || (
+        isVerified() && (
+          resource.data.employeeUid == request.auth.uid ||
+          (resource.data.adminEmails is list && request.auth.token.email in resource.data.adminEmails)
+        )
+      );
+    }
+
+    // --- Validation Blueprints (Pillar 2: Anti-Update-Gap) ---
+
+    function isValidSettings(data) {
+      return data.keys().hasAll([
+        'id', 'businessName', 'businessLogoUrl', 'officeAddress', 'workplaceLocations',
+        'defaultRadiusMeters', 'workStartTime', 'workEndTime', 'gracePeriodMinutes',
+        'halfDayHoursThreshold', 'fullDayHoursThreshold', 'overtimeEnabled', 'overtimeMultiplier',
+        'weeklyOffDays', 'publicHolidays', 'salaryCalculationMethod', 'payrollCycleMode',
+        'endOfMonthPolicy', 'paidLeaveQuotaPerYear', 'casualLeaveQuotaPerYear',
+        'sickLeaveQuotaPerYear', 'payrollCycleDay', 'currency', 'dateFormat',
+        'qrRotationSecret', 'adminEmails', 'clientUpdatedAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'businessName', 'businessLogoUrl', 'officeAddress', 'workplaceLocations',
+        'defaultRadiusMeters', 'workStartTime', 'workEndTime', 'gracePeriodMinutes',
+        'halfDayHoursThreshold', 'fullDayHoursThreshold', 'overtimeEnabled', 'overtimeMultiplier',
+        'weeklyOffDays', 'publicHolidays', 'salaryCalculationMethod', 'payrollCycleMode',
+        'endOfMonthPolicy', 'paidLeaveQuotaPerYear', 'casualLeaveQuotaPerYear',
+        'sickLeaveQuotaPerYear', 'medicalLeavePayMode', 'payrollCycleDay', 'currency', 'dateFormat',
+        'qrRotationSecret', 'adminEmails', 'clientUpdatedAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isNonEmptyStr(data.businessName, 120) &&
+      isStr(data.businessLogoUrl, 150000) &&
+      isStr(data.officeAddress, 300) &&
+      data.workplaceLocations is list && data.workplaceLocations.size() <= 10 &&
+      (data.workplaceLocations.size() == 0 || data.workplaceLocations[0] is map) &&
+      isNum(data.defaultRadiusMeters) && data.defaultRadiusMeters >= 10 && data.defaultRadiusMeters <= 50000 &&
+      isNonEmptyStr(data.workStartTime, 10) &&
+      isNonEmptyStr(data.workEndTime, 10) &&
+      isNum(data.gracePeriodMinutes) && data.gracePeriodMinutes >= 0 && data.gracePeriodMinutes <= 180 &&
+      isNum(data.halfDayHoursThreshold) && data.halfDayHoursThreshold >= 1 && data.halfDayHoursThreshold <= 12 &&
+      isNum(data.fullDayHoursThreshold) && data.fullDayHoursThreshold >= 2 && data.fullDayHoursThreshold <= 16 &&
+      data.overtimeEnabled is bool &&
+      isNum(data.overtimeMultiplier) && data.overtimeMultiplier >= 1 && data.overtimeMultiplier <= 5 &&
+      data.weeklyOffDays is list && data.weeklyOffDays.size() <= 7 &&
+      (data.weeklyOffDays.size() == 0 || data.weeklyOffDays[0] is number) &&
+      data.publicHolidays is list && data.publicHolidays.size() <= 30 &&
+      (data.publicHolidays.size() == 0 || data.publicHolidays[0] is map) &&
+      data.salaryCalculationMethod in ['calendar_days', 'working_days', 'fixed_30'] &&
+      data.payrollCycleMode in ['joining_date', 'fixed_day'] &&
+      data.endOfMonthPolicy in ['clamp_to_month_end', 'roll_to_first_next_month'] &&
+      isNum(data.paidLeaveQuotaPerYear) &&
+      isNum(data.casualLeaveQuotaPerYear) &&
+      isNum(data.sickLeaveQuotaPerYear) &&
+      (!('medicalLeavePayMode' in data) || data.medicalLeavePayMode in ['paid', 'half_paid', 'unpaid']) &&
+      isNum(data.payrollCycleDay) && data.payrollCycleDay >= 1 && data.payrollCycleDay <= 28 &&
+      isNonEmptyStr(data.currency, 10) &&
+      isNonEmptyStr(data.dateFormat, 20) &&
+      isStr(data.qrRotationSecret, 64) &&
+      isValidAdminEmails(data.adminEmails) &&
+      isNum(data.clientUpdatedAt) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'role', 'active', 'employeeId', 'inviteId',
+        'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'role', 'active', 'employeeId', 'inviteId',
+        'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      isNonEmptyStr(data.email, 150) &&
+      isNonEmptyStr(data.displayName, 120) &&
+      data.role in ['SUPER_ADMIN', 'HR_ADMIN', 'ACCOUNTS_ADMIN', 'ATTENDANCE_ADMIN', 'EMPLOYEE'] &&
+      data.active is bool &&
+      isStr(data.employeeId, 64) &&
+      isStr(data.inviteId, 128) &&
+      isValidAdminEmails(data.adminEmails) &&
+      isNum(data.clientUpdatedAt) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAdminInvite(data) {
+      return data.keys().hasAll([
+        'id', 'email', 'displayName', 'role', 'employeeId', 'active',
+        'createdBy', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'email', 'displayName', 'role', 'employeeId', 'active',
+        'createdBy', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isNonEmptyStr(data.email, 150) &&
+      isNonEmptyStr(data.displayName, 120) &&
+      data.role in ['SUPER_ADMIN', 'HR_ADMIN', 'ACCOUNTS_ADMIN', 'ATTENDANCE_ADMIN', 'EMPLOYEE'] &&
+      isStr(data.employeeId, 64) &&
+      data.active is bool &&
+      isNonEmptyStr(data.createdBy, 150) &&
+      isValidAdminEmails(data.adminEmails) &&
+      isNum(data.clientUpdatedAt) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidEmployee(data) {
+      return data.keys().hasAll([
+        'id', 'employeeCode', 'fullName', 'email', 'employeeUid', 'mobile', 'address',
+        'joiningDate', 'designation', 'department', 'status', 'monthlySalary', 'dailyWage',
+        'workingHours', 'shiftStartTime', 'shiftEndTime', 'weeklyOff', 'overtimeRatePerHour',
+        'bankName', 'bankAccountNumber', 'bankIfsc', 'emergencyContactName',
+        'emergencyContactPhone', 'photoUrl', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'employeeCode', 'fullName', 'email', 'employeeUid', 'mobile', 'address',
+        'joiningDate', 'designation', 'department', 'status', 'monthlySalary', 'dailyWage',
+        'workingHours', 'shiftStartTime', 'shiftEndTime', 'weeklyOff', 'overtimeRatePerHour',
+        'bankName', 'bankAccountNumber', 'bankIfsc', 'upiId',
+        'aadhaarNumber', 'aadhaarDocUrl', 'panNumber', 'panDocUrl',
+        'drivingLicenseNumber', 'drivingLicenseDocUrl',
+        'emergencyContactName',
+        'emergencyContactPhone', 'photoUrl', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isNonEmptyStr(data.employeeCode, 32) &&
+      isNonEmptyStr(data.fullName, 120) &&
+      isStr(data.email, 150) &&
+      isStr(data.employeeUid, 128) &&
+      isNonEmptyStr(data.mobile, 20) &&
+      isStr(data.address, 300) &&
+      isNonEmptyStr(data.joiningDate, 15) &&
+      isNonEmptyStr(data.designation, 100) &&
+      isNonEmptyStr(data.department, 100) &&
+      data.status in ['active', 'inactive', 'terminated'] &&
+      isNum(data.monthlySalary) && data.monthlySalary >= 0 &&
+      isNum(data.dailyWage) && data.dailyWage >= 0 &&
+      isNum(data.workingHours) && data.workingHours >= 1 && data.workingHours <= 24 &&
+      isStr(data.shiftStartTime, 10) &&
+      isStr(data.shiftEndTime, 10) &&
+      isNonEmptyStr(data.weeklyOff, 20) &&
+      isNum(data.overtimeRatePerHour) && data.overtimeRatePerHour >= 0 &&
+      isStr(data.bankName, 100) &&
+      isStr(data.bankAccountNumber, 40) &&
+      isStr(data.bankIfsc, 20) &&
+      (!('upiId' in data) || isStr(data.upiId, 100)) &&
+      (!('aadhaarNumber' in data) || isStr(data.aadhaarNumber, 20)) &&
+      (!('aadhaarDocUrl' in data) || isStr(data.aadhaarDocUrl, 200000)) &&
+      (!('panNumber' in data) || isStr(data.panNumber, 20)) &&
+      (!('panDocUrl' in data) || isStr(data.panDocUrl, 200000)) &&
+      (!('drivingLicenseNumber' in data) || isStr(data.drivingLicenseNumber, 30)) &&
+      (!('drivingLicenseDocUrl' in data) || isStr(data.drivingLicenseDocUrl, 200000)) &&
+      isStr(data.emergencyContactName, 120) &&
+      isStr(data.emergencyContactPhone, 20) &&
+      isStr(data.photoUrl, 150000) &&
+      isValidAdminEmails(data.adminEmails) &&
+      isNum(data.clientUpdatedAt) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll([
+        'id', 'employeeId', 'employeeName', 'employeeUid', 'date', 'status', 'method',
+        'shiftName', 'checkInTime', 'checkOutTime', 'workHours', 'isLate', 'lateMinutes',
+        'isEarlyDeparture', 'earlyDepartureMinutes', 'overtimeHours', 'missingCheckOut',
+        'checkInLat', 'checkInLng', 'checkOutLat', 'checkOutLng', 'distanceMeters',
+        'locationSuspicious', 'suspiciousReason', 'qrTokenUsed', 'notes', 'markedBy',
+        'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'employeeId', 'employeeName', 'employeeUid', 'date', 'status', 'method',
+        'shiftName', 'checkInTime', 'checkOutTime', 'workHours', 'isLate', 'lateMinutes',
+        'isEarlyDeparture', 'earlyDepartureMinutes', 'overtimeHours', 'missingCheckOut',
+        'checkInLat', 'checkInLng', 'checkOutLat', 'checkOutLng', 'distanceMeters',
+        'locationSuspicious', 'suspiciousReason', 'qrTokenUsed', 'notes', 'markedBy',
+        'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.employeeId) &&
+      isNonEmptyStr(data.employeeName, 120) &&
+      isStr(data.employeeUid, 128) &&
+      isNonEmptyStr(data.date, 15) &&
+      data.status in ['present', 'absent', 'half_day', 'paid_leave', 'medical_leave', 'unpaid_leave', 'weekly_off', 'holiday'] &&
+      data.method in ['manual', 'mobile', 'gps', 'qr', 'biometric'] &&
+      isStr(data.shiftName, 50) &&
+      isStr(data.checkInTime, 10) &&
+      isStr(data.checkOutTime, 10) &&
+      isNum(data.workHours) && data.workHours >= 0 && data.workHours <= 24 &&
+      data.isLate is bool &&
+      isNum(data.lateMinutes) && data.lateMinutes >= 0 &&
+      data.isEarlyDeparture is bool &&
+      isNum(data.earlyDepartureMinutes) && data.earlyDepartureMinutes >= 0 &&
+      isNum(data.overtimeHours) && data.overtimeHours >= 0 &&
+      data.missingCheckOut is bool &&
+      isNum(data.checkInLat) &&
+      isNum(data.checkInLng) &&
+      isNum(data.checkOutLat) &&
+      isNum(data.checkOutLng) &&
+      isNum(data.distanceMeters) && data.distanceMeters >= 0 &&
+      data.locationSuspicious is bool &&
+      isStr(data.suspiciousReason, 200) &&
+      isStr(data.qrTokenUsed, 100) &&
+      isStr(data.notes, 300) &&
+      isNonEmptyStr(data.markedBy, 120) &&
+      isValidAdminEmails(data.adminEmails) &&
+      isNum(data.clientUpdatedAt) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCorrection(data) {
+      return data.keys().hasAll([
+        'id', 'attendanceId', 'employeeId', 'employeeName', 'employeeUid', 'date',
+        'requestedCheckIn', 'requestedCheckOut', 'requestedStatus', 'reason',
+        'status', 'reviewedBy', 'reviewNote', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'attendanceId', 'employeeId', 'employeeName', 'employeeUid', 'date',
+        'requestedCheckIn', 'requestedCheckOut', 'requestedStatus', 'reason',
+        'status', 'reviewedBy', 'reviewNote', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isStr(data.attendanceId, 100) &&
+      isValidId(data.employeeId) &&
+      isNonEmptyStr(data.employeeName, 120) &&
+      isStr(data.employeeUid, 128) &&
+      isNonEmptyStr(data.date, 15) &&
+      isStr(data.requestedCheckIn, 10) &&
+      isStr(data.requestedCheckOut, 10) &&
+      isNonEmptyStr(data.requestedStatus, 30) &&
+      isNonEmptyStr(data.reason, 400) &&
+      data.status in ['pending', 'approved', 'rejected'] &&
+      isStr(data.reviewedBy, 120) &&
+      isStr(data.reviewNote, 300) &&
+      isValidAdminEmails(data.adminEmails) &&
+      isNum(data.clientUpdatedAt) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidLeave(data) {
+      return data.keys().hasAll([
+        'id', 'employeeId', 'employeeName', 'employeeUid', 'leaveType',
+        'startDate', 'endDate', 'days', 'reason', 'status', 'approvedBy',
+        'rejectionReason', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'employeeId', 'employeeName', 'employeeUid', 'leaveType',
+        'startDate', 'endDate', 'days', 'reason', 'status', 'approvedBy',
+        'rejectionReason', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.employeeId) &&
+      isNonEmptyStr(data.employeeName, 120) &&
+      isStr(data.employeeUid, 128) &&
+      data.leaveType in ['casual', 'sick', 'paid', 'unpaid', 'emergency'] &&
+      isNonEmptyStr(data.startDate, 15) &&
+      isNonEmptyStr(data.endDate, 15) &&
+      isNum(data.days) && data.days > 0 && data.days <= 365 &&
+      isNonEmptyStr(data.reason, 400) &&
+      data.status in ['pending', 'approved', 'rejected'] &&
+      isStr(data.approvedBy, 120) &&
+      isStr(data.rejectionReason, 300) &&
+      isValidAdminEmails(data.adminEmails) &&
+      isNum(data.clientUpdatedAt) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPayroll(data) {
+      return data.keys().hasAll([
+        'id', 'employeeId', 'employeeName', 'employeeUid', 'designation', 'department',
+        'joiningDate', 'payrollStartDate', 'payrollEndDate', 'cycleNumber',
+        'month', 'monthlyBasicSalary', 'totalDaysInMonth', 'payableWorkingDays',
+        'presentDays', 'absentDays', 'halfDays', 'paidLeaveDays', 'unpaidLeaveDays',
+        'weeklyOffDays', 'holidayDays', 'overtimeHours', 'overtimePay', 'allowances',
+        'bonus', 'grossEarnings', 'unpaidLeaveDeduction', 'advanceRecovery',
+        'otherDeductions', 'totalDeductions', 'netSalary', 'status', 'paymentDate',
+        'paymentMethod', 'transactionRef', 'approvedBy', 'notes', 'adminEmails',
+        'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'employeeId', 'employeeName', 'employeeUid', 'designation', 'department',
+        'joiningDate', 'payrollStartDate', 'payrollEndDate', 'cycleNumber',
+        'month', 'monthlyBasicSalary', 'totalDaysInMonth', 'payableWorkingDays',
+        'presentDays', 'absentDays', 'halfDays', 'paidLeaveDays', 'medicalLeaveDays', 'unpaidLeaveDays',
+        'weeklyOffDays', 'holidayDays', 'overtimeHours', 'overtimePay', 'allowances',
+        'bonus', 'grossEarnings', 'unpaidLeaveDeduction', 'advanceRecovery',
+        'otherDeductions', 'totalDeductions', 'netSalary', 'status', 'paymentDate',
+        'paymentMethod', 'transactionRef', 'approvedBy', 'notes', 'adminEmails',
+        'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.employeeId) &&
+      isNonEmptyStr(data.employeeName, 120) &&
+      isStr(data.employeeUid, 128) &&
+      isStr(data.designation, 100) &&
+      isStr(data.department, 100) &&
+      isNonEmptyStr(data.joiningDate, 15) &&
+      isNonEmptyStr(data.payrollStartDate, 15) &&
+      isNonEmptyStr(data.payrollEndDate, 15) &&
+      isNum(data.cycleNumber) && data.cycleNumber >= 1 &&
+      isNonEmptyStr(data.month, 10) &&
+      isNum(data.monthlyBasicSalary) && data.monthlyBasicSalary >= 0 &&
+      isNum(data.totalDaysInMonth) &&
+      isNum(data.payableWorkingDays) &&
+      isNum(data.presentDays) &&
+      isNum(data.absentDays) &&
+      isNum(data.halfDays) &&
+      isNum(data.paidLeaveDays) &&
+      (!('medicalLeaveDays' in data) || isNum(data.medicalLeaveDays)) &&
+      isNum(data.unpaidLeaveDays) &&
+      isNum(data.weeklyOffDays) &&
+      isNum(data.holidayDays) &&
+      isNum(data.overtimeHours) &&
+      isNum(data.overtimePay) &&
+      isNum(data.allowances) &&
+      isNum(data.bonus) &&
+      isNum(data.grossEarnings) &&
+      isNum(data.unpaidLeaveDeduction) &&
+      isNum(data.advanceRecovery) &&
+      isNum(data.otherDeductions) &&
+      isNum(data.totalDeductions) &&
+      isNum(data.netSalary) &&
+      data.status in ['draft', 'under_review', 'approved', 'payment_pending', 'partially_paid', 'paid'] &&
+      isStr(data.paymentDate, 15) &&
+      data.paymentMethod in ['', 'cash', 'bank_transfer', 'upi', 'cheque', 'other'] &&
+      isStr(data.transactionRef, 100) &&
+      isStr(data.approvedBy, 120) &&
+      isStr(data.notes, 300) &&
+      isValidAdminEmails(data.adminEmails) &&
+      isNum(data.clientUpdatedAt) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidSalaryPayment(data) {
+      return data.keys().hasAll([
+        'id', 'receiptNumber', 'payrollId', 'employeeId', 'employeeCode', 'employeeName',
+        'employeeUid', 'payrollStartDate', 'payrollEndDate', 'month', 'approvedNetSalary',
+        'amountPaid', 'cumulativePaidAfter', 'remainingBalanceAfter', 'paymentDate',
+        'paymentMethod', 'transactionRef', 'remarks', 'status', 'recordedByUid',
+        'recordedByEmail', 'recordedByName', 'reversedAtIso', 'reversedByName',
+        'reversalReason', 'idempotencyKey', 'adminEmails', 'clientUpdatedAt',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'receiptNumber', 'payrollId', 'employeeId', 'employeeCode', 'employeeName',
+        'employeeUid', 'payrollStartDate', 'payrollEndDate', 'month', 'approvedNetSalary',
+        'amountPaid', 'cumulativePaidAfter', 'remainingBalanceAfter', 'paymentDate',
+        'paymentMethod', 'transactionRef', 'remarks', 'status', 'recordedByUid',
+        'recordedByEmail', 'recordedByName', 'reversedAtIso', 'reversedByName',
+        'reversalReason', 'idempotencyKey', 'adminEmails', 'clientUpdatedAt',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isNonEmptyStr(data.receiptNumber, 40) &&
+      isValidId(data.payrollId) &&
+      isValidId(data.employeeId) &&
+      isStr(data.employeeCode, 32) &&
+      isNonEmptyStr(data.employeeName, 120) &&
+      isStr(data.employeeUid, 128) &&
+      isNonEmptyStr(data.payrollStartDate, 15) &&
+      isNonEmptyStr(data.payrollEndDate, 15) &&
+      isNonEmptyStr(data.month, 10) &&
+      isNum(data.approvedNetSalary) &&
+      isNum(data.amountPaid) && data.amountPaid >= 0 &&
+      isNum(data.cumulativePaidAfter) && data.cumulativePaidAfter >= 0 &&
+      isNum(data.remainingBalanceAfter) && data.remainingBalanceAfter >= 0 &&
+      isNonEmptyStr(data.paymentDate, 15) &&
+      data.paymentMethod in ['cash', 'bank_transfer', 'upi', 'cheque', 'other'] &&
+      isStr(data.transactionRef, 100) &&
+      isStr(data.remarks, 300) &&
+      data.status in ['completed', 'partial', 'reversed'] &&
+      isValidId(data.recordedByUid) &&
+      isNonEmptyStr(data.recordedByEmail, 150) &&
+      isNonEmptyStr(data.recordedByName, 120) &&
+      isStr(data.reversedAtIso, 40) &&
+      isStr(data.reversedByName, 120) &&
+      isStr(data.reversalReason, 300) &&
+      isNonEmptyStr(data.idempotencyKey, 128) &&
+      isValidAdminEmails(data.adminEmails) &&
+      isNum(data.clientUpdatedAt) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAdvance(data) {
+      return data.keys().hasAll([
+        'id', 'employeeId', 'employeeName', 'employeeUid', 'advanceDate', 'amount',
+        'monthlyRecoveryAmount', 'recoveredAmount', 'outstandingBalance', 'reason',
+        'status', 'recordedBy', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'employeeId', 'employeeName', 'employeeUid', 'advanceDate', 'amount',
+        'monthlyRecoveryAmount', 'recoveredAmount', 'outstandingBalance', 'reason',
+        'status', 'recordedBy', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.employeeId) &&
+      isNonEmptyStr(data.employeeName, 120) &&
+      isStr(data.employeeUid, 128) &&
+      isNonEmptyStr(data.advanceDate, 15) &&
+      isNum(data.amount) && data.amount > 0 &&
+      isNum(data.monthlyRecoveryAmount) && data.monthlyRecoveryAmount >= 0 &&
+      isNum(data.recoveredAmount) && data.recoveredAmount >= 0 &&
+      isNum(data.outstandingBalance) && data.outstandingBalance >= 0 &&
+      isNonEmptyStr(data.reason, 300) &&
+      data.status in ['active', 'settled'] &&
+      isNonEmptyStr(data.recordedBy, 120) &&
+      isValidAdminEmails(data.adminEmails) &&
+      isNum(data.clientUpdatedAt) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+        'id', 'action', 'entityType', 'entityId', 'summary',
+        'actorUid', 'actorEmail', 'actorName', 'timestampIso', 'adminEmails', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'action', 'entityType', 'entityId', 'summary',
+        'actorUid', 'actorEmail', 'actorName', 'timestampIso', 'adminEmails', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      isNonEmptyStr(data.action, 80) &&
+      isNonEmptyStr(data.entityType, 40) &&
+      isNonEmptyStr(data.entityId, 128) &&
+      isNonEmptyStr(data.summary, 300) &&
+      data.actorUid == request.auth.uid &&
+      data.actorEmail == request.auth.token.email &&
+      isNonEmptyStr(data.actorName, 120) &&
+      isNonEmptyStr(data.timestampIso, 40) &&
+      isValidAdminEmails(data.adminEmails) &&
+      data.createdAt is timestamp;
+    }
+
+    function hasValidInviteClaim(data) {
+      return isValidId(data.inviteId) &&
+        exists(/databases/$(database)/documents/adminInvites/$(data.inviteId)) &&
+        get(/databases/$(database)/documents/adminInvites/$(data.inviteId)).data.active == true &&
+        get(/databases/$(database)/documents/adminInvites/$(data.inviteId)).data.email == request.auth.token.email &&
+        get(/databases/$(database)/documents/adminInvites/$(data.inviteId)).data.role == data.role;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Settings (Business Configuration)
+    match /settings/{settingId} {
+      allow get: if isVerified() && isValidId(settingId) && (isAdmin() || settingId == 'business_config');
+      allow list: if canListAdminScoped();
+      allow create: if isVerified() && isValidId(settingId) && isValidSettings(incoming()) &&
+        incoming().id == settingId &&
+        incoming().updatedAt == request.time &&
+        isSuperAdmin();
+      allow update: if isVerified() && isValidId(settingId) && isValidSettings(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time &&
+        isSuperAdmin();
+      allow delete: if false;
+    }
+
+    // 2. Admins (RBAC Assignments)
+    match /admins/{uid} {
+      allow get: if isVerified() && isValidId(uid) && (request.auth.uid == uid || isSuperAdmin());
+      allow list: if canListAdminScoped();
+      allow create: if isVerified() && isValidId(uid) && isValidAdminUser(incoming()) &&
+        incoming().uid == uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (request.auth.uid == uid && incoming().email == request.auth.token.email && incoming().active == true &&
+            (incoming().role == 'EMPLOYEE' || hasValidInviteClaim(incoming())))
+        );
+      allow update: if isVerified() && isValidId(uid) && isValidAdminUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isSuperAdmin();
+      allow delete: if isVerified() && isValidId(uid) && isSuperAdmin() && uid != request.auth.uid;
+    }
+
+    // 3. Admin Invites (Pre-assigned RBAC by email)
+    match /adminInvites/{inviteId} {
+      allow get: if isVerified() && isValidId(inviteId) && (isSuperAdmin() || existing().email == request.auth.token.email);
+      allow list: if isBootstrappedSuperAdmin() || (
+        isVerified() && (
+          resource.data.email == request.auth.token.email ||
+          (resource.data.adminEmails is list && request.auth.token.email in resource.data.adminEmails)
+        )
+      );
+      allow create: if isVerified() && isValidId(inviteId) && isValidAdminInvite(incoming()) &&
+        incoming().id == inviteId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isSuperAdmin();
+      allow update: if isVerified() && isValidId(inviteId) && isValidAdminInvite(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isSuperAdmin();
+      allow delete: if isVerified() && isValidId(inviteId) && isSuperAdmin();
+    }
+
+    // 4. Employees (Contains PII — strictly restricted to Admins or own record)
+    match /employees/{employeeId} {
+      allow get: if isVerified() && isValidId(employeeId) && (
+        isAdmin() || existing().employeeUid == request.auth.uid
+      );
+      allow list: if canListEmployeeOrAdmin();
+      allow create: if isVerified() && isValidId(employeeId) && isValidEmployee(incoming()) &&
+        incoming().id == employeeId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        hasRole(['SUPER_ADMIN', 'HR_ADMIN']);
+      allow update: if isVerified() && isValidId(employeeId) && isValidEmployee(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (hasRole(['HR_ADMIN']) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'email', 'employeeUid', 'mobile', 'address', 'joiningDate',
+            'designation', 'department', 'status', 'monthlySalary', 'dailyWage',
+            'workingHours', 'shiftStartTime', 'shiftEndTime', 'weeklyOff',
+            'overtimeRatePerHour', 'bankName', 'bankAccountNumber', 'bankIfsc', 'upiId',
+            'aadhaarNumber', 'aadhaarDocUrl', 'panNumber', 'panDocUrl',
+            'drivingLicenseNumber', 'drivingLicenseDocUrl',
+            'emergencyContactName', 'emergencyContactPhone', 'photoUrl',
+            'adminEmails', 'clientUpdatedAt', 'updatedAt'
+          ]))
+        );
+      allow delete: if isVerified() && isValidId(employeeId) && isSuperAdmin();
+    }
+
+    // 5. Attendance Records (Deterministic ID: {employeeId}_{YYYY-MM-DD})
+    match /attendance/{attendanceId} {
+      allow get: if isVerified() && isValidId(attendanceId) && (
+        isAdmin() || existing().employeeUid == request.auth.uid
+      );
+      allow list: if canListEmployeeOrAdmin();
+      allow create: if isVerified() && isValidId(attendanceId) && isValidAttendance(incoming()) &&
+        incoming().id == attendanceId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/employees/$(incoming().employeeId)) &&
+        (
+          hasRole(['SUPER_ADMIN', 'HR_ADMIN', 'ATTENDANCE_ADMIN']) ||
+          (incoming().employeeUid == request.auth.uid && incoming().method in ['mobile', 'gps', 'qr'])
+        );
+      allow update: if isVerified() && isValidId(attendanceId) && isValidAttendance(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().employeeId == existing().employeeId &&
+        incoming().date == existing().date &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (hasRole(['HR_ADMIN', 'ATTENDANCE_ADMIN']) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'method', 'shiftName', 'checkInTime', 'checkOutTime', 'workHours',
+            'isLate', 'lateMinutes', 'isEarlyDeparture', 'earlyDepartureMinutes',
+            'overtimeHours', 'missingCheckOut', 'checkInLat', 'checkInLng',
+            'checkOutLat', 'checkOutLng', 'distanceMeters', 'locationSuspicious',
+            'suspiciousReason', 'qrTokenUsed', 'notes', 'markedBy', 'adminEmails',
+            'clientUpdatedAt', 'updatedAt'
+          ])) ||
+          (existing().employeeUid == request.auth.uid &&
+           existing().checkOutTime == '' &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'checkOutTime', 'workHours', 'isEarlyDeparture', 'earlyDepartureMinutes',
+             'overtimeHours', 'missingCheckOut', 'checkOutLat', 'checkOutLng',
+             'status', 'clientUpdatedAt', 'updatedAt'
+           ]))
+        );
+      allow delete: if isVerified() && isValidId(attendanceId) && isSuperAdmin();
+    }
+
+    // 6. Attendance Corrections
+    match /attendanceCorrections/{correctionId} {
+      allow get: if isVerified() && isValidId(correctionId) && (
+        isAdmin() || existing().employeeUid == request.auth.uid
+      );
+      allow list: if canListEmployeeOrAdmin();
+      allow create: if isVerified() && isValidId(correctionId) && isValidCorrection(incoming()) &&
+        incoming().id == correctionId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/employees/$(incoming().employeeId)) &&
+        (
+          hasRole(['SUPER_ADMIN', 'HR_ADMIN', 'ATTENDANCE_ADMIN']) ||
+          (incoming().employeeUid == request.auth.uid && incoming().status == 'pending')
+        );
+      allow update: if isVerified() && isValidId(correctionId) && isValidCorrection(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().employeeId == existing().employeeId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (existing().status == 'pending' &&
+           hasRole(['HR_ADMIN', 'ATTENDANCE_ADMIN']) &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'status', 'reviewedBy', 'reviewNote', 'clientUpdatedAt', 'updatedAt'
+           ]))
+        );
+      allow delete: if isVerified() && isValidId(correctionId) && isSuperAdmin();
+    }
+
+    // 7. Leave Requests
+    match /leaves/{leaveId} {
+      allow get: if isVerified() && isValidId(leaveId) && (
+        isAdmin() || existing().employeeUid == request.auth.uid
+      );
+      allow list: if canListEmployeeOrAdmin();
+      allow create: if isVerified() && isValidId(leaveId) && isValidLeave(incoming()) &&
+        incoming().id == leaveId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/employees/$(incoming().employeeId)) &&
+        (
+          hasRole(['SUPER_ADMIN', 'HR_ADMIN']) ||
+          (incoming().employeeUid == request.auth.uid && incoming().status == 'pending')
+        );
+      allow update: if isVerified() && isValidId(leaveId) && isValidLeave(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().employeeId == existing().employeeId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (existing().status == 'pending' &&
+           hasRole(['HR_ADMIN']) &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'status', 'approvedBy', 'rejectionReason', 'clientUpdatedAt', 'updatedAt'
+           ]))
+        );
+      allow delete: if isVerified() && isValidId(leaveId) && isSuperAdmin();
+    }
+
+    // 8. Payroll Records (Deterministic ID: {employeeId}_{payrollStartDate}_{payrollEndDate})
+    match /payrolls/{payrollId} {
+      allow get: if isVerified() && isValidId(payrollId) && (
+        hasRole(['SUPER_ADMIN', 'ACCOUNTS_ADMIN', 'HR_ADMIN']) || existing().employeeUid == request.auth.uid
+      );
+      allow list: if canListEmployeeOrAdmin();
+      allow create: if isVerified() && isValidId(payrollId) && isValidPayroll(incoming()) &&
+        incoming().id == payrollId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/employees/$(incoming().employeeId)) &&
+        hasRole(['SUPER_ADMIN', 'ACCOUNTS_ADMIN']);
+      allow update: if isVerified() && isValidId(payrollId) && isValidPayroll(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().employeeId == existing().employeeId &&
+        incoming().payrollStartDate == existing().payrollStartDate &&
+        incoming().payrollEndDate == existing().payrollEndDate &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (existing().status in ['draft', 'under_review'] &&
+           hasRole(['ACCOUNTS_ADMIN']) &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'monthlyBasicSalary', 'presentDays', 'absentDays', 'halfDays', 'paidLeaveDays',
+             'medicalLeaveDays', 'unpaidLeaveDays', 'weeklyOffDays', 'holidayDays', 'payableWorkingDays',
+             'overtimeHours', 'overtimePay', 'unpaidLeaveDeduction', 'allowances', 'bonus',
+             'otherDeductions', 'advanceRecovery', 'grossEarnings', 'totalDeductions',
+             'netSalary', 'status', 'approvedBy', 'notes', 'clientUpdatedAt', 'updatedAt'
+           ])) ||
+          (existing().status in ['approved', 'payment_pending', 'partially_paid', 'paid'] &&
+           incoming().status in ['approved', 'payment_pending', 'partially_paid', 'paid'] &&
+           hasRole(['ACCOUNTS_ADMIN']) &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'status', 'paymentDate', 'paymentMethod', 'transactionRef',
+             'notes', 'clientUpdatedAt', 'updatedAt'
+           ]))
+        );
+      allow delete: if isVerified() && isValidId(payrollId) && isSuperAdmin();
+    }
+
+    // 8B. Salary Payments (Separate immutable disbursement ledger — never delete silently)
+    match /salaryPayments/{paymentId} {
+      allow get: if isVerified() && isValidId(paymentId) && (
+        hasRole(['SUPER_ADMIN', 'ACCOUNTS_ADMIN', 'HR_ADMIN']) || existing().employeeUid == request.auth.uid
+      );
+      allow list: if canListEmployeeOrAdmin();
+      allow create: if isVerified() && isValidId(paymentId) && isValidSalaryPayment(incoming()) &&
+        incoming().id == paymentId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().recordedByUid == request.auth.uid &&
+        incoming().recordedByEmail == request.auth.token.email &&
+        incoming().status in ['completed', 'partial'] &&
+        exists(/databases/$(database)/documents/employees/$(incoming().employeeId)) &&
+        exists(/databases/$(database)/documents/payrolls/$(incoming().payrollId)) &&
+        hasRole(['SUPER_ADMIN', 'ACCOUNTS_ADMIN']);
+      allow update: if isVerified() && isValidId(paymentId) && isValidSalaryPayment(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().receiptNumber == existing().receiptNumber &&
+        incoming().payrollId == existing().payrollId &&
+        incoming().employeeId == existing().employeeId &&
+        incoming().approvedNetSalary == existing().approvedNetSalary &&
+        incoming().amountPaid == existing().amountPaid &&
+        incoming().paymentDate == existing().paymentDate &&
+        incoming().paymentMethod == existing().paymentMethod &&
+        incoming().idempotencyKey == existing().idempotencyKey &&
+        incoming().recordedByUid == existing().recordedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().status in ['completed', 'partial'] &&
+        incoming().status == 'reversed' &&
+        incoming().reversalReason.size() >= 3 &&
+        hasRole(['SUPER_ADMIN', 'ACCOUNTS_ADMIN']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'reversedAtIso', 'reversedByName', 'reversalReason',
+          'clientUpdatedAt', 'updatedAt'
+        ]);
+      allow delete: if isVerified() && isValidId(paymentId) && isSuperAdmin();
+    }
+
+    // 9. Salary Advances
+    match /advances/{advanceId} {
+      allow get: if isVerified() && isValidId(advanceId) && (
+        hasRole(['SUPER_ADMIN', 'ACCOUNTS_ADMIN', 'HR_ADMIN']) || existing().employeeUid == request.auth.uid
+      );
+      allow list: if canListEmployeeOrAdmin();
+      allow create: if isVerified() && isValidId(advanceId) && isValidAdvance(incoming()) &&
+        incoming().id == advanceId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/employees/$(incoming().employeeId)) &&
+        hasRole(['SUPER_ADMIN', 'ACCOUNTS_ADMIN']);
+      allow update: if isVerified() && isValidId(advanceId) && isValidAdvance(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().employeeId == existing().employeeId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isSuperAdmin() ||
+          (existing().status == 'active' &&
+           hasRole(['ACCOUNTS_ADMIN']) &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'amount', 'advanceDate', 'monthlyRecoveryAmount', 'recoveredAmount',
+             'outstandingBalance', 'status', 'reason', 'clientUpdatedAt', 'updatedAt'
+           ]))
+        );
+      allow delete: if isVerified() && isValidId(advanceId) && isSuperAdmin();
+    }
+
+    // 10. Audit Logs (Append-only immutable trail)
+    match /auditLogs/{logId} {
+      allow get: if isVerified() && isValidId(logId) && isAdmin();
+      allow list: if canListAdminScoped();
+      allow create: if isVerified() && isValidId(logId) && isValidAuditLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

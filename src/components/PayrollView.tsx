@@ -1,0 +1,3036 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Banknote,
+  BarChart3,
+  Calculator,
+  Calendar,
+  CalendarClock,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Clock,
+  Coins,
+  Download,
+  Edit3,
+  Eye,
+  Gift,
+  HandCoins,
+  HeartPulse,
+  Hourglass,
+  Layers,
+  Lock,
+  MoreVertical,
+  Receipt,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Settings,
+  Share2,
+  Trash2,
+  Umbrella,
+  Users,
+  Wallet,
+  X,
+  Zap,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import type { Employee, PayrollRecord, PayrollStatus } from '../types/models';
+import {
+  formatDateDDMMYYYY,
+  formatINR,
+  formatShortDate,
+  getPayrollPeriodLabel,
+  getTodayISO,
+  type EmployeePayrollCycle,
+} from '../utils/calculations';
+import {
+  applyPayrollManualAdjustments,
+  buildEmployeeCycleSchedules,
+  calculatePayrollWithBreakdown,
+  generateEmployeePayrollStatement,
+  recalculatePayrollStatement,
+} from '../services/payrollService';
+import {
+  computePayrollDashboardTotals,
+  getPaymentMethodLabel,
+  getPayrollPaymentSummary,
+  getPayrollStatusLabel,
+  isPayrollApprovedForPayment,
+  isPayrollEditableStatus,
+} from '../services/paymentService';
+import {
+  generatePaymentReceiptPDF,
+  generatePayslipPDF,
+  sharePaymentReceiptViaWhatsApp,
+} from '../utils/exports';
+import { SalaryPaymentModal } from './payroll/SalaryPaymentModal';
+import { PaymentHistoryScreen } from './payroll/PaymentHistoryScreen';
+
+type OverviewTab = 'overview' | 'generate' | 'pending' | 'approved' | 'paid';
+type PayrollScreen = 'overview' | 'detail' | 'tools' | 'history';
+
+interface DisplayPayrollRow {
+  key: string;
+  employee: Employee;
+  cycle: EmployeePayrollCycle;
+  payroll: PayrollRecord | null;
+  previewRecord: PayrollRecord;
+  dueDate: string;
+  dueLabel: string;
+  endingSoonOrDue: boolean;
+  attendanceCount: number;
+}
+
+const AVATAR_GRADIENTS = [
+  'from-sky-400 to-blue-600',
+  'from-emerald-400 to-teal-600',
+  'from-violet-400 to-purple-600',
+  'from-amber-400 to-orange-500',
+  'from-rose-400 to-pink-600',
+  'from-indigo-400 to-blue-600',
+];
+
+function getInitials(name: string): string {
+  const parts = (name || 'E').trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
+}
+
+function getAvatarGradient(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) % AVATAR_GRADIENTS.length;
+  }
+  return AVATAR_GRADIENTS[Math.abs(hash) % AVATAR_GRADIENTS.length];
+}
+
+function formatCompactPeriod(startISO: string, endISO: string): string {
+  const fmt = (iso: string) => {
+    if (!iso) return '—';
+    const parts = iso.slice(0, 10).split('-').map(Number);
+    if (parts.length !== 3) return iso;
+    const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+    return dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+  };
+  return `${fmt(startISO)} – ${fmt(endISO)}`;
+}
+
+const GoldCoinsIllustration: React.FC<{ negative?: boolean }> = ({ negative }) => (
+  <svg
+    viewBox="0 0 64 52"
+    className="w-14 h-12 shrink-0 drop-shadow-xs"
+    aria-hidden="true"
+  >
+    <defs>
+      <linearGradient id="coinGold" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stopColor={negative ? '#FDA4AF' : '#FFE066'} />
+        <stop offset="100%" stopColor={negative ? '#E11D48' : '#F59E0B'} />
+      </linearGradient>
+      <linearGradient id="coinTop" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor={negative ? '#FFE4E6' : '#FEF08A'} />
+        <stop offset="100%" stopColor={negative ? '#FB7185' : '#FBBF24'} />
+      </linearGradient>
+    </defs>
+    {/* Back taller stack */}
+    <ellipse cx="42" cy="40" rx="15" ry="5.5" fill={negative ? '#BE123C' : '#D97706'} />
+    <rect x="27" y="34" width="30" height="6" fill="url(#coinGold)" />
+    <ellipse cx="42" cy="34" rx="15" ry="5.5" fill="url(#coinTop)" />
+    <rect x="27" y="27" width="30" height="7" fill="url(#coinGold)" />
+    <ellipse cx="42" cy="27" rx="15" ry="5.5" fill="url(#coinTop)" />
+    <rect x="27" y="20" width="30" height="7" fill="url(#coinGold)" />
+    <ellipse cx="42" cy="20" rx="15" ry="5.5" fill="url(#coinTop)" />
+    <rect x="27" y="13" width="30" height="7" fill="url(#coinGold)" />
+    <ellipse cx="42" cy="13" rx="15" ry="5.5" fill="url(#coinTop)" />
+    {/* Front shorter stack */}
+    <ellipse cx="22" cy="43" rx="14" ry="5" fill={negative ? '#BE123C' : '#D97706'} />
+    <rect x="8" y="36" width="28" height="7" fill="url(#coinGold)" />
+    <ellipse cx="22" cy="36" rx="14" ry="5" fill="url(#coinTop)" />
+    <rect x="8" y="29" width="28" height="7" fill="url(#coinGold)" />
+    <ellipse cx="22" cy="29" rx="14" ry="5" fill="url(#coinTop)" />
+  </svg>
+);
+
+export const PayrollView: React.FC = () => {
+  const {
+    employees,
+    attendance,
+    leaves,
+    payrolls,
+    salaryPayments,
+    advances,
+    settings,
+    currentUserProfile,
+    role,
+    navigationIntent,
+    clearNavigationIntent,
+    navigateTo,
+    can,
+    notify,
+    savePayroll,
+    saveBulkPayrolls,
+    deletePayroll,
+    clearAttendanceAndSalaryEntries,
+    getAdminEmailsList,
+  } = useApp();
+
+  const canManage = can('manage_payroll');
+  const canDelete = can('delete_records');
+  const isSuperAdmin = role === 'SUPER_ADMIN';
+  const todayISO = getTodayISO();
+
+  const [clearPayrollModalOpen, setClearPayrollModalOpen] = useState(false);
+  const [clearPayrollIncludeAdvances, setClearPayrollIncludeAdvances] = useState(false);
+  const [clearingAllPayroll, setClearingAllPayroll] = useState(false);
+
+  // Screen navigation: 'overview' (default) -> 'detail' -> 'history' -> 'tools'
+  const [screen, setScreen] = useState<PayrollScreen>('overview');
+  const [historyReturnScreen, setHistoryReturnScreen] = useState<'overview' | 'detail'>('overview');
+  const [historyInitialEmployeeId, setHistoryInitialEmployeeId] = useState<string>('all');
+  const [overviewTab, setOverviewTab] = useState<OverviewTab>('overview');
+  const [showAllDueList, setShowAllDueList] = useState(false);
+  const [overviewSearch, setOverviewSearch] = useState('');
+
+  const openPaymentHistory = (
+    employeeId: string = 'all',
+    returnTo: 'overview' | 'detail' = 'overview'
+  ) => {
+    setHistoryInitialEmployeeId(employeeId);
+    setHistoryReturnScreen(returnTo);
+    setScreen('history');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Selected employee & cycle for Detail screen
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
+  const [selectedPayrollId, setSelectedPayrollId] = useState<string | null>(null);
+  const [selectedCycleByEmp, setSelectedCycleByEmp] = useState<Record<string, number>>({});
+
+  // Detail screen UI states
+  const [breakdownExpanded, setBreakdownExpanded] = useState(true);
+  const [detailMenuOpen, setDetailMenuOpen] = useState(false);
+  const [cyclePickerOpen, setCyclePickerOpen] = useState(false);
+  const [detailOtherDedDraft, setDetailOtherDedDraft] = useState('0');
+
+  // Modals: View Calculation (step-by-step math + Edit Allowances/Bonus), Record Salary Payment
+  const [showCalcModal, setShowCalcModal] = useState(false);
+  const [editingAllowances, setEditingAllowances] = useState(false);
+  const [adjForm, setAdjForm] = useState({
+    allowances: '0',
+    bonus: '0',
+    otherDeductions: '0',
+    notes: '',
+  });
+  const [paymentModalRecord, setPaymentModalRecord] = useState<PayrollRecord | null>(null);
+
+  // Handle deep-links from Dashboard Quick Actions & Employee Profile
+  useEffect(() => {
+    if (
+      !navigationIntent?.payrollViewTab &&
+      !navigationIntent?.payrollEmployeeId &&
+      !navigationIntent?.payrollRecordId
+    ) {
+      return;
+    }
+
+    if (navigationIntent.payrollEmployeeId) {
+      setSelectedEmployeeId(navigationIntent.payrollEmployeeId);
+      setSelectedPayrollId(navigationIntent.payrollRecordId || null);
+      setScreen('detail');
+      clearNavigationIntent();
+      return;
+    }
+
+    if (navigationIntent.payrollViewTab === 'history') {
+      setHistoryInitialEmployeeId('all');
+      setHistoryReturnScreen('overview');
+      setScreen('history');
+    } else if (navigationIntent.payrollViewTab === 'cycles') {
+      setScreen('overview');
+      setOverviewTab('generate');
+    } else if (navigationIntent.payrollViewTab === 'statements') {
+      setScreen('overview');
+      setOverviewTab('overview');
+      setShowAllDueList(true);
+    }
+    clearNavigationIntent();
+  }, [navigationIntent, clearNavigationIntent]);
+
+  const activeEmployees = useMemo(
+    () => employees.filter((e) => e.status === 'active'),
+    [employees]
+  );
+
+  const employeeSchedules = useMemo(
+    () =>
+      buildEmployeeCycleSchedules({
+        employees,
+        attendance,
+        payrolls,
+        settings,
+        selectedCycleByEmp,
+        referenceDateISO: todayISO,
+      }),
+    [employees, attendance, payrolls, selectedCycleByEmp, settings, todayISO]
+  );
+
+  // Build unified employee rows for current/selected cycles (100% live DB records)
+  const currentCycleRows = useMemo<DisplayPayrollRow[]>(() => {
+    return employeeSchedules.map((sched) => {
+      const previewRecord =
+        sched.selectedPayroll ||
+        calculatePayrollWithBreakdown({
+          employee: sched.employee,
+          payrollStartDate: sched.selectedCycle.startDate,
+          payrollEndDate: sched.selectedCycle.endDate,
+          cycleNumber: sched.selectedCycle.cycleNumber,
+          attendanceRecords: attendance,
+          approvedLeaves: leaves,
+          activeAdvances: [],
+          settings,
+          overrideAdvanceRecovery: 0,
+          referenceDateISO: todayISO,
+          adminEmails: [],
+        }).record;
+
+      return {
+        key: sched.selectedPayroll?.id || `${sched.employee.id}_cycle_${sched.selectedCycle.cycleNumber}`,
+        employee: sched.employee,
+        cycle: sched.selectedCycle,
+        payroll: sched.selectedPayroll ?? null,
+        previewRecord,
+        dueDate: sched.nextSalaryDueDate,
+        dueLabel: sched.dueLabel,
+        endingSoonOrDue: sched.endingSoonOrDue,
+        attendanceCount: sched.attendanceCountInSelected,
+      };
+    });
+  }, [employeeSchedules, attendance, leaves, settings, todayISO]);
+
+  // Build statement rows for historical/all payroll records
+  const statementRows = useMemo<DisplayPayrollRow[]>(() => {
+    const empMap = new Map(employees.map((e) => [e.id, e]));
+    return payrolls
+      .map((p): DisplayPayrollRow | null => {
+        const emp = empMap.get(p.employeeId);
+        if (!emp) return null;
+        const sched = employeeSchedules.find((s) => s.employee.id === emp.id);
+        const matchedCycle =
+          sched?.cycles.find(
+            (c) => c.startDate === p.payrollStartDate && c.endDate === p.payrollEndDate
+          ) || {
+            cycleNumber: p.cycleNumber || 1,
+            startDate: p.payrollStartDate,
+            endDate: p.payrollEndDate,
+            totalDays: p.totalDaysInMonth,
+            dueDate: p.payrollEndDate,
+            month: p.month,
+            label: `${formatDateDDMMYYYY(p.payrollStartDate)} to ${formatDateDDMMYYYY(p.payrollEndDate)}`,
+            shortLabel: getPayrollPeriodLabel(p),
+            daysRemaining: 0,
+            isCurrent: false,
+            isEnded: true,
+            isEndingSoon: false,
+          };
+        return {
+          key: p.id,
+          employee: emp,
+          cycle: matchedCycle,
+          payroll: p,
+          previewRecord: p,
+          dueDate: matchedCycle.dueDate || p.payrollEndDate,
+          dueLabel: p.status === 'paid' && p.paymentDate ? `Paid ${formatShortDate(p.paymentDate)}` : p.status.toUpperCase(),
+          endingSoonOrDue: p.status === 'draft',
+          attendanceCount:
+            p.presentDays +
+            p.absentDays +
+            p.halfDays +
+            p.paidLeaveDays +
+            (p.medicalLeaveDays || 0) +
+            p.unpaidLeaveDays,
+        };
+      })
+      .filter((r): r is DisplayPayrollRow => r !== null);
+  }, [payrolls, employees, employeeSchedules]);
+
+  // Live KPI stats computed strictly from actual payroll & payment records
+  const overviewStats = useMemo(() => {
+    const totals = computePayrollDashboardTotals({
+      payrolls,
+      payments: salaryPayments,
+      currentCyclePreviewAmounts: currentCycleRows.map((r) => ({
+        payroll: r.payroll,
+        previewNetSalary: r.previewRecord.netSalary,
+      })),
+    });
+
+    const draftPayrolls = payrolls.filter((p) => isPayrollEditableStatus(p.status));
+    const approvedPayrolls = payrolls.filter((p) => isPayrollApprovedForPayment(p.status));
+    const paidPayrolls = payrolls.filter((p) => p.status === 'paid');
+    const ungeneratedRows = currentCycleRows.filter((r) => !r.payroll);
+    const activePaymentCount = salaryPayments.filter((pm) => pm.status !== 'reversed').length;
+
+    return {
+      totalPayroll: totals.totalPayroll,
+      pendingSalary: totals.pendingSalary,
+      approvedSalary: totals.approvedSalary,
+      salaryPaid: totals.salaryPaid,
+      draftCount: draftPayrolls.length,
+      approvedCount: approvedPayrolls.length,
+      paidCount: paidPayrolls.length,
+      ungeneratedCount: ungeneratedRows.length,
+      activePaymentCount,
+      pendingBadgeCount:
+        draftPayrolls.length +
+        payrolls.filter((p) => p.status === 'payment_pending' || p.status === 'partially_paid').length +
+        ungeneratedRows.filter((r) => r.endingSoonOrDue).length,
+    };
+  }, [payrolls, salaryPayments, currentCycleRows]);
+
+  // Rows displayed in the Overview list based on active filter tab
+  const displayedOverviewRows = useMemo(() => {
+    let list: DisplayPayrollRow[] = [];
+
+    if (overviewTab === 'overview') {
+      // Sort: Partially Paid / Payment Pending / Approved / Under Review / Due soon first, then Paid
+      const priority = (r: DisplayPayrollRow) => {
+        const st = r.payroll?.status;
+        if (st === 'partially_paid' || st === 'payment_pending') return 0;
+        if (st === 'approved') return 1;
+        if (!r.payroll && r.endingSoonOrDue) return 2;
+        if (st === 'draft' || st === 'under_review') return 3;
+        if (!r.payroll) return 4;
+        return 5;
+      };
+      list = [...currentCycleRows].sort((a, b) => priority(a) - priority(b));
+      if (!showAllDueList && !overviewSearch.trim() && list.length > 6) {
+        list = list.slice(0, 6);
+      }
+    } else if (overviewTab === 'generate') {
+      list = currentCycleRows.filter((r) => !r.payroll);
+    } else if (overviewTab === 'pending') {
+      const pendingStatements = statementRows.filter(
+        (r) =>
+          r.payroll &&
+          (r.payroll.status === 'draft' ||
+            r.payroll.status === 'under_review' ||
+            r.payroll.status === 'payment_pending' ||
+            r.payroll.status === 'partially_paid')
+      );
+      const dueUngenerated = currentCycleRows.filter((r) => !r.payroll);
+      list = [...pendingStatements, ...dueUngenerated];
+    } else if (overviewTab === 'approved') {
+      list = statementRows.filter((r) => r.payroll && isPayrollApprovedForPayment(r.payroll.status));
+    } else if (overviewTab === 'paid') {
+      list = statementRows.filter((r) => r.payroll?.status === 'paid');
+    }
+
+    const q = overviewSearch.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (r) =>
+        r.employee.fullName.toLowerCase().includes(q) ||
+        r.employee.employeeCode.toLowerCase().includes(q) ||
+        r.employee.designation.toLowerCase().includes(q) ||
+        r.employee.department.toLowerCase().includes(q)
+    );
+  }, [overviewTab, currentCycleRows, statementRows, showAllDueList, overviewSearch]);
+
+  // Active employee detail context for Screen 2
+  const detailContext = useMemo(() => {
+    if (screen !== 'detail' || !selectedEmployeeId) return null;
+    const employee = employees.find((e) => e.id === selectedEmployeeId);
+    if (!employee) return null;
+
+    const sched = employeeSchedules.find((s) => s.employee.id === employee.id);
+    const cycles = sched?.cycles || [];
+
+    // Resolve payroll record: explicit selectedPayrollId if matching this employee, else selected cycle's payroll
+    let record: PayrollRecord | null = selectedPayrollId
+      ? payrolls.find((p) => p.id === selectedPayrollId && p.employeeId === employee.id) || null
+      : null;
+
+    let activeCycle =
+      (record &&
+        cycles.find(
+          (c) => c.startDate === record!.payrollStartDate && c.endDate === record!.payrollEndDate
+        )) ||
+      sched?.selectedCycle ||
+      cycles[cycles.length - 1];
+
+    if (!record && activeCycle) {
+      record =
+        payrolls.find(
+          (p) =>
+            p.employeeId === employee.id &&
+            p.payrollStartDate === activeCycle!.startDate &&
+            p.payrollEndDate === activeCycle!.endDate
+        ) || null;
+    }
+
+    const cycleStart = record?.payrollStartDate || activeCycle?.startDate || todayISO;
+    const cycleEnd = record?.payrollEndDate || activeCycle?.endDate || todayISO;
+    const cycleNum = record?.cycleNumber || activeCycle?.cycleNumber || 1;
+    const dueDate = activeCycle?.dueDate || cycleEnd;
+
+    const canEditInline = Boolean(canManage && record && isPayrollEditableStatus(record.status));
+    const draftOther = Math.max(0, Math.round((Number(detailOtherDedDraft) || 0) * 100) / 100);
+    const effectiveOther = canEditInline ? draftOther : record?.otherDeductions ?? 0;
+
+    const calcResult = calculatePayrollWithBreakdown({
+      employee,
+      payrollStartDate: cycleStart,
+      payrollEndDate: cycleEnd,
+      cycleNumber: cycleNum,
+      monthYYYYMM: record?.month,
+      attendanceRecords: attendance,
+      approvedLeaves: leaves,
+      activeAdvances: [],
+      settings,
+      allowances: record?.allowances ?? 0,
+      bonus: record?.bonus ?? 0,
+      otherDeductions: effectiveOther,
+      overrideAdvanceRecovery: 0,
+      referenceDateISO: todayISO,
+      adminEmails: record?.adminEmails || [],
+    });
+
+    const displayRecord = record || calcResult.record;
+    const liveTotalDeductions = record
+      ? Math.round((record.unpaidLeaveDeduction + effectiveOther) * 100) / 100
+      : calcResult.record.totalDeductions;
+    const liveBalance = record
+      ? Math.round((record.grossEarnings - liveTotalDeductions) * 100) / 100
+      : calcResult.record.netSalary;
+
+    const isDirty = Boolean(
+      canEditInline && record && draftOther !== record.otherDeductions
+    );
+
+    const paymentSummary = record
+      ? getPayrollPaymentSummary(record, salaryPayments)
+      : {
+          approvedAmount: Math.max(0, liveBalance),
+          totalPaid: 0,
+          remainingBalance: Math.max(0, liveBalance),
+          activePayments: [],
+          reversedPayments: [],
+          allPayments: [],
+          isFullyPaid: false,
+          isPartiallyPaid: false,
+          effectiveStatus: 'draft' as PayrollStatus,
+          lastPaymentDate: '',
+          lastPaymentMethod: '' as const,
+          lastTransactionRef: '',
+        };
+
+    return {
+      employee,
+      cycles,
+      activeCycle,
+      record,
+      displayRecord,
+      breakdown: calcResult.breakdown,
+      cycleStart,
+      cycleEnd,
+      cycleNum,
+      dueDate,
+      canEditInline,
+      effectiveOther,
+      liveTotalDeductions,
+      liveBalance,
+      isDirty,
+      paymentSummary,
+    };
+  }, [
+    screen,
+    selectedEmployeeId,
+    selectedPayrollId,
+    employees,
+    employeeSchedules,
+    payrolls,
+    salaryPayments,
+    attendance,
+    leaves,
+    settings,
+    todayISO,
+    canManage,
+    detailOtherDedDraft,
+  ]);
+
+  // Sync draft deduction inputs whenever the opened payroll record changes
+  useEffect(() => {
+    if (!detailContext?.record) {
+      setDetailOtherDedDraft('0');
+      return;
+    }
+    setDetailOtherDedDraft(String(detailContext.record.otherDeductions ?? 0));
+  }, [
+    detailContext?.record?.id,
+    detailContext?.record?.otherDeductions,
+    detailContext?.record?.clientUpdatedAt,
+  ]);
+
+  const openEmployeeDetail = (row: DisplayPayrollRow) => {
+    setSelectedEmployeeId(row.employee.id);
+    setSelectedPayrollId(row.payroll?.id || null);
+    setSelectedCycleByEmp((prev) => ({ ...prev, [row.employee.id]: row.cycle.cycleNumber }));
+    setDetailOtherDedDraft(String(row.payroll?.otherDeductions ?? 0));
+    setBreakdownExpanded(true);
+    setDetailMenuOpen(false);
+    setCyclePickerOpen(false);
+    setScreen('detail');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Actions
+  const handleGenerateForEmployeeCycle = async (
+    emp: Employee,
+    cycle: EmployeePayrollCycle
+  ): Promise<PayrollRecord | null> => {
+    const outcome = generateEmployeePayrollStatement({
+      employee: emp,
+      cycle,
+      existingPayrolls: payrolls,
+      attendanceRecords: attendance,
+      approvedLeaves: leaves,
+      activeAdvances: [],
+      settings,
+      adminEmails: getAdminEmailsList(),
+    });
+
+    if (!outcome.ok) {
+      notify(outcome.message, 'error');
+      return null;
+    }
+
+    await savePayroll(outcome.record, true);
+    setSelectedPayrollId(outcome.record.id);
+    notify(
+      `Generated Cycle #${cycle.cycleNumber} payroll for ${emp.fullName} — ${
+        outcome.record.netSalary < 0
+          ? `Extra Paid ${formatINR(Math.abs(outcome.record.netSalary))}`
+          : `Net Payable ${formatINR(outcome.record.netSalary)}`
+      }.`
+    );
+    return outcome.record;
+  };
+
+  const handleBulkGenerateMissing = async () => {
+    if (employeeSchedules.length === 0) {
+      notify('Add employees first before generating payroll statements.', 'info');
+      return;
+    }
+
+    const adminEmails = getAdminEmailsList();
+    const toGenerate: PayrollRecord[] = [];
+    let skippedCount = 0;
+
+    for (const sched of employeeSchedules) {
+      const outcome = generateEmployeePayrollStatement({
+        employee: sched.employee,
+        cycle: sched.selectedCycle,
+        existingPayrolls: [...payrolls, ...toGenerate],
+        attendanceRecords: attendance,
+        approvedLeaves: leaves,
+        activeAdvances: [],
+        settings,
+        adminEmails,
+      });
+      if (!outcome.ok) {
+        skippedCount++;
+        continue;
+      }
+      toGenerate.push(outcome.record);
+    }
+
+    if (toGenerate.length === 0) {
+      notify(
+        `All ${skippedCount} active employee(s) already have payroll statements for their current cycle.`,
+        'info'
+      );
+      return;
+    }
+
+    await saveBulkPayrolls(
+      toGenerate,
+      `Bulk Payroll Cycles (${toGenerate.length} staff)`
+    );
+  };
+
+  const handleRecalculateDraft = async (record: PayrollRecord) => {
+    if (!isPayrollEditableStatus(record.status)) return;
+    const emp = employees.find((e) => e.id === record.employeeId);
+    if (!emp) return;
+
+    const { record: fresh } = recalculatePayrollStatement({
+      existingRecord: record,
+      employee: emp,
+      attendanceRecords: attendance,
+      approvedLeaves: leaves,
+      activeAdvances: [],
+      settings,
+      preserveAdvanceOverride: false,
+      adminEmails: getAdminEmailsList(),
+    });
+
+    await savePayroll(fresh, false);
+    notify(`Recalculated ${emp.fullName}'s payroll from latest attendance.`);
+  };
+
+  const handleRecalculateAllDrafts = async () => {
+    const drafts = payrolls.filter((p) => isPayrollEditableStatus(p.status));
+    if (drafts.length === 0) {
+      notify('No draft or under-review payroll statements to recalculate.', 'info');
+      return;
+    }
+    const adminEmails = getAdminEmailsList();
+    let updatedCount = 0;
+    for (const draft of drafts) {
+      const emp = employees.find((e) => e.id === draft.employeeId);
+      if (!emp) continue;
+      const { record: fresh } = recalculatePayrollStatement({
+        existingRecord: draft,
+        employee: emp,
+        attendanceRecords: attendance,
+        approvedLeaves: leaves,
+        activeAdvances: [],
+        settings,
+        preserveAdvanceOverride: false,
+        adminEmails,
+      });
+      await savePayroll(fresh, false);
+      updatedCount++;
+    }
+    notify(`Recalculated ${updatedCount} payroll statement(s) from latest attendance.`);
+  };
+
+  const handleSaveDetailDeductions = async (
+    overrideOther?: number
+  ): Promise<PayrollRecord | null> => {
+    if (!detailContext?.record || !isPayrollEditableStatus(detailContext.record.status)) {
+      return detailContext?.record || null;
+    }
+    const nextOther = Math.max(
+      0,
+      overrideOther !== undefined ? overrideOther : Number(detailOtherDedDraft) || 0
+    );
+    const updated = applyPayrollManualAdjustments(detailContext.record, {
+      allowances: detailContext.record.allowances,
+      bonus: detailContext.record.bonus,
+      advanceRecovery: 0,
+      otherDeductions: nextOther,
+      notes: detailContext.record.notes,
+    });
+    await savePayroll(updated, false);
+    setDetailOtherDedDraft(String(updated.otherDeductions));
+    notify(
+      updated.netSalary < 0
+        ? `Saved deductions for ${updated.employeeName} — Extra Paid: ${formatINR(Math.abs(updated.netSalary))}.`
+        : `Saved deductions for ${updated.employeeName} — Net Payable: ${formatINR(updated.netSalary)}.`
+    );
+    return updated;
+  };
+
+  const handleSaveAllowancesForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detailContext?.record || !isPayrollEditableStatus(detailContext.record.status)) return;
+    const updated = applyPayrollManualAdjustments(detailContext.record, {
+      allowances: Math.max(0, Number(adjForm.allowances) || 0),
+      bonus: Math.max(0, Number(adjForm.bonus) || 0),
+      advanceRecovery: 0,
+      otherDeductions: Math.max(0, Number(adjForm.otherDeductions) || 0),
+      notes: adjForm.notes,
+    });
+    await savePayroll(updated, false);
+    setEditingAllowances(false);
+    setShowCalcModal(false);
+    notify(`Updated adjustments for ${updated.employeeName}.`);
+  };
+
+  const handleMarkUnderReview = async (record: PayrollRecord) => {
+    if (record.status !== 'draft') return;
+    await savePayroll(
+      {
+        ...record,
+        status: 'under_review',
+        clientUpdatedAt: Date.now(),
+      },
+      false
+    );
+    notify(`Marked ${record.employeeName}'s payroll as Under Review.`);
+  };
+
+  const handleApprovePayroll = async (record: PayrollRecord) => {
+    await savePayroll(
+      {
+        ...record,
+        status: 'approved',
+        approvedBy: currentUserProfile?.displayName || 'Admin',
+        clientUpdatedAt: Date.now(),
+      },
+      false
+    );
+    notify(`Approved payroll for ${record.employeeName}. Ready for salary payment.`);
+  };
+
+  const handleMarkPaymentPending = async (record: PayrollRecord) => {
+    if (record.status !== 'approved') return;
+    await savePayroll(
+      {
+        ...record,
+        status: 'payment_pending',
+        clientUpdatedAt: Date.now(),
+      },
+      false
+    );
+    notify(`Updated ${record.employeeName}'s payroll status to Payment Pending.`);
+  };
+
+  const handleReopenDraft = async (record: PayrollRecord) => {
+    if (role !== 'SUPER_ADMIN') return;
+    const summary = getPayrollPaymentSummary(record, salaryPayments);
+    if (summary.totalPaid > 0) {
+      notify('Cannot reopen payroll while active salary payments exist. Reverse payments first.', 'error');
+      return;
+    }
+    if (record.status !== 'approved' && record.status !== 'payment_pending') return;
+    await savePayroll(
+      {
+        ...record,
+        status: 'draft',
+        approvedBy: '',
+        clientUpdatedAt: Date.now(),
+      },
+      false
+    );
+    notify(`Reopened ${record.employeeName}'s payroll to Draft.`);
+  };
+
+  const handleShareReceiptWhatsApp = async (
+    payment: import('../types/models').SalaryPayment,
+    emp: Employee | undefined
+  ) => {
+    const mode = await sharePaymentReceiptViaWhatsApp({ payment, employee: emp, settings });
+    if (mode === 'whatsapp') {
+      notify(`Opened WhatsApp payment receipt for ${payment.employeeName}.`);
+    }
+  };
+
+  const renderStatusPill = (record: PayrollRecord | null, balance: number) => {
+    if (!record) {
+      return (
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FFE4EA] text-[#D92D5C] dark:bg-rose-950/70 dark:text-rose-300">
+          Pending
+        </span>
+      );
+    }
+    switch (record.status) {
+      case 'paid':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#D1FAE5] text-[#047857] dark:bg-emerald-950/70 dark:text-emerald-300">
+            <Check className="w-3 h-3 stroke-[2.7]" />
+            Paid
+          </span>
+        );
+      case 'partially_paid':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#E0E7FF] text-[#3730A3] dark:bg-indigo-950/70 dark:text-indigo-300">
+            Partially Paid
+          </span>
+        );
+      case 'payment_pending':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FFEDD5] text-[#C2410C] dark:bg-orange-950/70 dark:text-orange-300">
+            Payment Pending
+          </span>
+        );
+      case 'approved':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#D8F8E2] text-[#15803D] dark:bg-emerald-950/70 dark:text-emerald-300">
+            Approved
+          </span>
+        );
+      case 'under_review':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FFF1C2] text-[#B45309] dark:bg-amber-950/70 dark:text-amber-300">
+            Under Review
+          </span>
+        );
+      case 'draft':
+      default:
+        if (balance < 0) {
+          return (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FFE4EA] text-[#BE123C] dark:bg-rose-950/70 dark:text-rose-300">
+              Extra Paid
+            </span>
+          );
+        }
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+            {getPayrollStatusLabel(record.status)}
+          </span>
+        );
+    }
+  };
+
+  const renderAvatar = (emp: Employee, size: 'md' | 'lg' = 'md') => {
+    const dims = size === 'lg' ? 'w-14 h-14 text-lg' : 'w-11 h-11 text-sm';
+    return (
+      <div className="relative shrink-0">
+        {emp.photoUrl ? (
+          <img
+            src={emp.photoUrl}
+            alt={emp.fullName}
+            className={`${dims} rounded-full object-cover border-2 border-white dark:border-slate-800 shadow-xs`}
+          />
+        ) : (
+          <div
+            className={`${dims} rounded-full bg-gradient-to-br ${getAvatarGradient(
+              emp.id || emp.fullName
+            )} text-white font-display font-extrabold flex items-center justify-center border-2 border-white dark:border-slate-800 shadow-xs`}
+          >
+            {getInitials(emp.fullName)}
+          </div>
+        )}
+        <span
+          className={`absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-white dark:border-slate-900 ${
+            emp.status === 'active' ? 'bg-emerald-500' : 'bg-slate-400'
+          }`}
+        />
+      </div>
+    );
+  };
+
+  // ============================================================================
+  // SCREEN 4: SEPARATE PAYMENT HISTORY SCREEN
+  // ============================================================================
+  if (screen === 'history') {
+    return (
+      <PaymentHistoryScreen
+        initialEmployeeId={historyInitialEmployeeId}
+        onBack={() => setScreen(historyReturnScreen)}
+      />
+    );
+  }
+
+  // ============================================================================
+  // SCREEN 3: SEPARATE PAYROLL TOOLS & RECALCULATION SCREEN
+  // ============================================================================
+  if (screen === 'tools') {
+    const draftCount = payrolls.filter((p) => isPayrollEditableStatus(p.status)).length;
+    return (
+      <div className="max-w-4xl mx-auto space-y-5">
+        <div className="flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => setScreen('overview')}
+            className="inline-flex items-center gap-2 text-slate-900 dark:text-white font-display font-extrabold text-lg hover:text-blue-600 transition-colors"
+          >
+            <ArrowLeft className="w-5 h-5" />
+            <span>Calculate &amp; Recalculate Payroll</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateTo('settings')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            Settings
+          </button>
+        </div>
+
+        {/* Batch Tools */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="bg-gradient-to-br from-[#E0F2FE] to-[#BAE6FD] dark:from-sky-950/70 dark:to-sky-900/40 border border-sky-200/80 dark:border-sky-800 rounded-3xl p-4 flex flex-col justify-between gap-3">
+            <div>
+              <div className="font-display font-extrabold text-sm text-sky-950 dark:text-sky-100">
+                Recalculate Drafts from Attendance
+              </div>
+              <p className="text-xs text-sky-900/80 dark:text-sky-200/80 mt-1">
+                Updates all {draftCount} Draft &amp; Under Review statement(s) using the latest attendance logs.
+              </p>
+            </div>
+            {canManage && (
+              <button
+                type="button"
+                onClick={() => void handleRecalculateAllDrafts()}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-[#0062E6] text-white text-xs font-bold hover:opacity-95 shadow-xs"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Recalculate Drafts ({draftCount})
+              </button>
+            )}
+          </div>
+
+          <div className="bg-gradient-to-br from-[#FCE7F3] to-[#FBCFE8] dark:from-pink-950/70 dark:to-pink-900/40 border border-pink-200/80 dark:border-pink-800 rounded-3xl p-4 flex flex-col justify-between gap-3">
+            <div>
+              <div className="font-display font-extrabold text-sm text-pink-950 dark:text-pink-100">
+                Bulk Generate Missing Cycles
+              </div>
+              <p className="text-xs text-pink-900/80 dark:text-pink-200/80 mt-1">
+                Creates individual joining-date payroll statements for all {overviewStats.ungeneratedCount} active staff missing a statement this cycle.
+              </p>
+            </div>
+            {canManage && (
+              <button
+                type="button"
+                onClick={() => void handleBulkGenerateMissing()}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-pink-600 text-white text-xs font-bold hover:bg-pink-700 shadow-xs"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                Bulk Generate ({overviewStats.ungeneratedCount})
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Individual Joining-Date Cycle Selector */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl overflow-hidden shadow-xs">
+          <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800">
+            <h3 className="font-display font-bold text-sm text-slate-900 dark:text-white">
+              Individual Joining-Date Cycle Manager
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Switch any employee&apos;s cycle to generate, recalculate, or inspect past periods.
+            </p>
+          </div>
+          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+            {employeeSchedules.map((sched) => {
+              const row = currentCycleRows.find((r) => r.employee.id === sched.employee.id)!;
+              return (
+                <div
+                  key={sched.employee.id}
+                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {renderAvatar(sched.employee)}
+                    <div className="min-w-0">
+                      <div className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                        {sched.employee.fullName}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {sched.employee.employeeCode} · Joined {formatDateDDMMYYYY(sched.employee.joiningDate)}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={sched.selectedCycle.cycleNumber}
+                      onChange={(e) =>
+                        setSelectedCycleByEmp((prev) => ({
+                          ...prev,
+                          [sched.employee.id]: Number(e.target.value),
+                        }))
+                      }
+                      className="px-2.5 py-2 text-xs font-medium border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                    >
+                      {[...sched.cycles].reverse().map((c) => (
+                        <option key={c.cycleNumber} value={c.cycleNumber}>
+                          Cycle #{c.cycleNumber}: {formatCompactPeriod(c.startDate, c.endDate)}
+                          {c.isCurrent ? ' (Current)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                    {sched.selectedPayroll ? (
+                      <>
+                        {canManage && isPayrollEditableStatus(sched.selectedPayroll.status) && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRecalculateDraft(sched.selectedPayroll!)}
+                            className="px-3 py-2 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 text-xs font-bold"
+                          >
+                            Recalc
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openEmployeeDetail(row)}
+                          className="px-3 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold"
+                        >
+                          Open
+                        </button>
+                      </>
+                    ) : (
+                      canManage && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleGenerateForEmployeeCycle(sched.employee, sched.selectedCycle)
+                          }
+                          className="px-3 py-2 rounded-xl bg-[#0062E6] text-white text-xs font-bold"
+                        >
+                          Generate
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // SCREEN 2: INDIVIDUAL EMPLOYEE PAYROLL DETAILS
+  // ============================================================================
+  if (screen === 'detail' && detailContext) {
+    const {
+      employee,
+      cycles,
+      activeCycle,
+      record,
+      displayRecord,
+      breakdown,
+      cycleStart,
+      cycleEnd,
+      dueDate,
+      canEditInline,
+      effectiveOther,
+      liveTotalDeductions,
+      liveBalance,
+      isDirty,
+      paymentSummary,
+    } = detailContext;
+
+    const isExtraPaid = liveBalance < 0;
+    const isSettled = liveBalance === 0;
+    const medicalLeaveDays = displayRecord.medicalLeaveDays ?? breakdown.medicalLeaveDays ?? 0;
+    const totalLeaveDays =
+      displayRecord.paidLeaveDays + medicalLeaveDays + displayRecord.unpaidLeaveDays;
+    const canMarkSalaryPaid = Boolean(
+      canManage && record && isPayrollApprovedForPayment(record.status)
+    );
+    const latestActivePayment =
+      paymentSummary.activePayments[paymentSummary.activePayments.length - 1] || null;
+    const paidPercent =
+      paymentSummary.approvedAmount > 0
+        ? Math.min(100, Math.round((paymentSummary.totalPaid / paymentSummary.approvedAmount) * 100))
+        : record?.status === 'paid'
+        ? 100
+        : 0;
+
+    const employeeAllPayments = salaryPayments
+      .filter((pm) => pm.employeeId === employee.id)
+      .sort(
+        (a, b) =>
+          (b.paymentDate || '').localeCompare(a.paymentDate || '') ||
+          (b.clientUpdatedAt || 0) - (a.clientUpdatedAt || 0)
+      );
+    const otherCyclePayments = record
+      ? employeeAllPayments.filter((pm) => pm.payrollId !== record.id)
+      : employeeAllPayments;
+
+    return (
+      <div className="max-w-3xl mx-auto space-y-4 pb-6">
+        {/* Screen 2 Top Bar: ← Employee Payroll ... Payment History | ⋮ */}
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              setScreen('overview');
+              setDetailMenuOpen(false);
+              setCyclePickerOpen(false);
+            }}
+            className="inline-flex items-center gap-2.5 text-slate-900 dark:text-white font-display font-extrabold text-lg hover:text-blue-600 transition-colors min-w-0"
+          >
+            <ArrowLeft className="w-5 h-5 shrink-0" />
+            <span className="truncate">Employee Payroll</span>
+          </button>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => openPaymentHistory(employee.id, 'detail')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#0062E6] dark:text-sky-300 text-xs font-bold shadow-2xs hover:bg-blue-50 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Receipt className="w-3.5 h-3.5" />
+              <span>History</span>
+              {employeeAllPayments.filter((pm) => pm.status !== 'reversed').length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-blue-100 dark:bg-blue-950 text-[#0052CC] dark:text-sky-200 text-[10px] font-extrabold">
+                  {employeeAllPayments.filter((pm) => pm.status !== 'reversed').length}
+                </span>
+              )}
+            </button>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setDetailMenuOpen((v) => !v)}
+                className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                aria-label="More payroll options"
+              >
+                <MoreVertical className="w-5 h-5" />
+              </button>
+
+              {detailMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setDetailMenuOpen(false)}
+                  />
+                  <div className="absolute right-0 mt-1.5 w-56 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl z-40 py-1.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailMenuOpen(false);
+                        setCyclePickerOpen((v) => !v);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <CalendarClock className="w-4 h-4 text-blue-600" />
+                      Switch Salary Cycle
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailMenuOpen(false);
+                        openPaymentHistory(employee.id, 'detail');
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <Receipt className="w-4 h-4 text-emerald-600" />
+                      Employee Payment History
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailMenuOpen(false);
+                        openPaymentHistory('all', 'detail');
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <Wallet className="w-4 h-4 text-indigo-600" />
+                      All Staff Payment History
+                    </button>
+                  {canManage && record && isPayrollEditableStatus(record.status) && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailMenuOpen(false);
+                          void handleRecalculateDraft(record);
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                      >
+                        <RefreshCw className="w-4 h-4 text-sky-600" />
+                        Recalculate from Attendance
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailMenuOpen(false);
+                          setAdjForm({
+                            allowances: String(record.allowances ?? 0),
+                            bonus: String(record.bonus ?? 0),
+                            otherDeductions: String(record.otherDeductions ?? 0),
+                            notes: record.notes || '',
+                          });
+                          setEditingAllowances(true);
+                          setShowCalcModal(true);
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                      >
+                        <Edit3 className="w-4 h-4 text-emerald-600" />
+                        Edit Bonus / Allowances
+                      </button>
+                      {record.status === 'draft' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDetailMenuOpen(false);
+                            void handleMarkUnderReview(record);
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-2.5"
+                        >
+                          <Clock className="w-4 h-4" />
+                          Mark Under Review
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {canManage && record && record.status === 'approved' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailMenuOpen(false);
+                        void handleMarkPaymentPending(record);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left font-semibold text-orange-700 dark:text-orange-300 hover:bg-orange-50 dark:hover:bg-orange-950/40 flex items-center gap-2.5"
+                    >
+                      <Hourglass className="w-4 h-4" />
+                      Mark Payment Pending
+                    </button>
+                  )}
+                  {role === 'SUPER_ADMIN' &&
+                    record &&
+                    (record.status === 'approved' || record.status === 'payment_pending') &&
+                    paymentSummary.totalPaid === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailMenuOpen(false);
+                          void handleReopenDraft(record);
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 flex items-center gap-2.5"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                        Reopen to Draft
+                      </button>
+                    )}
+                  {canDelete && record && isPayrollEditableStatus(record.status) && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setDetailMenuOpen(false);
+                        await deletePayroll(record.id);
+                        setSelectedPayrollId(null);
+                        setScreen('overview');
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2.5"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      Delete Draft Statement
+                    </button>
+                  )}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Employee Profile Card */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-[0_4px_16px_rgba(15,23,42,0.05)] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5 min-w-0">
+            {renderAvatar(employee, 'lg')}
+            <div className="min-w-0">
+              <div className="font-display font-extrabold text-base text-slate-900 dark:text-white truncate">
+                {employee.fullName}
+              </div>
+              <div className="text-xs font-semibold text-slate-600 dark:text-slate-300 truncate">
+                {employee.employeeCode} · {employee.designation || employee.department}
+              </div>
+              <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                <Calendar className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                <span>Joining Date: {formatShortDate(employee.joiningDate)}</span>
+              </div>
+            </div>
+          </div>
+          <div className="shrink-0 self-start">
+            {renderStatusPill(record, liveBalance)}
+          </div>
+        </div>
+
+        {/* Optional Cycle Switcher Bar (opens when tapping Salary Period or ⋮ menu) */}
+        {cyclePickerOpen && cycles.length > 0 && (
+          <div className="bg-blue-50/90 dark:bg-slate-800 border border-blue-200 dark:border-slate-700 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <span className="text-xs font-bold text-blue-950 dark:text-blue-200">
+              Select Joining-Date Salary Cycle
+            </span>
+            <select
+              value={activeCycle?.cycleNumber || 1}
+              onChange={(e) => {
+                const nextNum = Number(e.target.value);
+                setSelectedCycleByEmp((prev) => ({ ...prev, [employee.id]: nextNum }));
+                const matched = cycles.find((c) => c.cycleNumber === nextNum);
+                const existing = matched
+                  ? payrolls.find(
+                      (p) =>
+                        p.employeeId === employee.id &&
+                        p.payrollStartDate === matched.startDate &&
+                        p.payrollEndDate === matched.endDate
+                    )
+                  : null;
+                setSelectedPayrollId(existing?.id || null);
+                setCyclePickerOpen(false);
+              }}
+              className="px-3 py-1.5 text-xs font-semibold border border-blue-200 dark:border-slate-600 rounded-xl bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
+            >
+              {[...cycles].reverse().map((c) => (
+                <option key={c.cycleNumber} value={c.cycleNumber}>
+                  Cycle #{c.cycleNumber}: {c.shortLabel}
+                  {c.isCurrent ? ' • Current' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* 2-Card Strip: Salary Period & Payment Due */}
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => setCyclePickerOpen((v) => !v)}
+            className="text-left bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-3 shadow-[0_3px_12px_rgba(15,23,42,0.04)] flex items-center gap-2.5 hover:border-blue-200 dark:hover:border-blue-800 transition-colors"
+          >
+            <div className="w-9 h-9 rounded-xl bg-[#DFFCE8] dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-300 flex items-center justify-center shrink-0">
+              <Calendar className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Salary Period
+              </div>
+              <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                {formatShortDate(cycleStart).replace(/ \d{4}$/, '')} – {formatShortDate(cycleEnd)}
+              </div>
+            </div>
+          </button>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-3 shadow-[0_3px_12px_rgba(15,23,42,0.04)] flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-[#FFE4EA] dark:bg-rose-950/60 text-rose-500 dark:text-rose-300 flex items-center justify-center shrink-0">
+              <CalendarClock className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                {record?.status === 'paid' && record.paymentDate ? 'Paid On' : 'Payment Due'}
+              </div>
+              <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                {record?.status === 'paid' && record.paymentDate
+                  ? formatShortDate(record.paymentDate)
+                  : formatShortDate(dueDate)}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* HERO BANNER: Net Salary Payable / Extra Paid (Unmistakable!) */}
+        <div
+          className={`rounded-3xl p-4 sm:p-5 border shadow-[0_6px_20px_rgba(15,23,42,0.06)] flex items-center justify-between gap-3 ${
+            isExtraPaid
+              ? 'bg-gradient-to-r from-[#FFE8EE] via-[#FFD8E3] to-[#FFC8D7] dark:from-rose-950/80 dark:to-rose-900/50 border-rose-200/90 dark:border-rose-800'
+              : isSettled
+              ? 'bg-gradient-to-r from-[#ECFDF5] via-[#D1FAE5] to-[#A7F3D0] dark:from-emerald-950/70 dark:to-emerald-900/40 border-emerald-200/90 dark:border-emerald-800'
+              : 'bg-gradient-to-r from-[#EAF4FF] via-[#D8ECFF] to-[#C2E2FF] dark:from-blue-950/80 dark:to-sky-900/50 border-sky-200/90 dark:border-sky-800'
+          }`}
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div
+              className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 shadow-xs ${
+                isExtraPaid
+                  ? 'bg-rose-500 text-white'
+                  : isSettled
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-[#1A85FF] text-white'
+              }`}
+            >
+              {isExtraPaid ? <AlertCircle className="w-6 h-6" /> : <Wallet className="w-6 h-6" />}
+            </div>
+            <div className="min-w-0">
+              <div
+                className={`text-xs font-bold flex flex-wrap items-center gap-1.5 ${
+                  isExtraPaid
+                    ? 'text-rose-900 dark:text-rose-200'
+                    : isSettled
+                    ? 'text-emerald-900 dark:text-emerald-200'
+                    : 'text-[#0F3D8A] dark:text-sky-200'
+                }`}
+              >
+                <span>
+                  {isExtraPaid
+                    ? 'Extra Paid (Employee Owes You)'
+                    : isSettled
+                    ? 'Account Settled'
+                    : 'Net Salary Payable'}
+                </span>
+                {isDirty && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
+                    Unsaved
+                  </span>
+                )}
+              </div>
+              <div
+                className={`font-display tabular-nums text-3xl font-extrabold tracking-tight mt-0.5 ${
+                  isExtraPaid
+                    ? 'text-rose-700 dark:text-rose-300'
+                    : isSettled
+                    ? 'text-emerald-800 dark:text-emerald-200'
+                    : 'text-[#0052CC] dark:text-white'
+                }`}
+              >
+                {formatINR(liveBalance)}
+              </div>
+              <div
+                className={`text-[11px] font-semibold mt-0.5 ${
+                  isExtraPaid
+                    ? 'text-rose-800/90 dark:text-rose-300'
+                    : isSettled
+                    ? 'text-emerald-800/80 dark:text-emerald-300'
+                    : 'text-sky-900/75 dark:text-sky-200/80'
+                }`}
+              >
+                {isExtraPaid
+                  ? `You gave ${formatINR(Math.abs(liveBalance))} extra · Earned ${formatINR(displayRecord.grossEarnings)} − Ded ${formatINR(liveTotalDeductions)}`
+                  : isSettled
+                  ? 'Nothing to pay or recover for this cycle'
+                  : `To pay ${employee.fullName.split(' ')[0]} · Earned ${formatINR(displayRecord.grossEarnings)} − Ded ${formatINR(liveTotalDeductions)}`}
+              </div>
+            </div>
+          </div>
+
+          <GoldCoinsIllustration negative={isExtraPaid} />
+        </div>
+
+        {/* ABOVE-THE-FOLD "MARK SALARY AS PAID" ACTION BAR (Immediately visible on mobile & desktop) */}
+        {canMarkSalaryPaid && record ? (
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+            <button
+              type="button"
+              onClick={() => setPaymentModalRecord(record)}
+              className="sm:col-span-8 w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-[#16A34A] to-[#15803D] hover:opacity-95 active:scale-[0.99] transition-all text-white font-display font-extrabold text-sm sm:text-base shadow-[0_8px_20px_rgba(22,163,74,0.34)] flex items-center justify-center gap-2.5"
+            >
+              <Banknote className="w-5 h-5 shrink-0" />
+              <span>Mark Salary as Paid</span>
+              <span className="px-2 py-0.5 rounded-lg bg-white/20 text-xs font-extrabold tabular-nums">
+                {formatINR(paymentSummary.remainingBalance)}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('advances')}
+              className="sm:col-span-4 py-3 px-4 rounded-2xl bg-[#FFF3DC] dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 font-display font-extrabold text-sm hover:opacity-95 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+            >
+              <HandCoins className="w-4 h-4 shrink-0" />
+              <span>Pay Advance</span>
+            </button>
+          </div>
+        ) : record && record.status === 'paid' ? (
+          <div className="rounded-2xl bg-gradient-to-r from-[#E2FDE9] to-[#D1FAE5] dark:from-emerald-950/60 dark:to-emerald-900/40 border border-emerald-200 dark:border-emerald-800 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[#16A34A] text-white flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-display font-extrabold text-sm text-emerald-950 dark:text-emerald-100">
+                  Salary Paid in Full ({formatINR(paymentSummary.totalPaid)})
+                </div>
+                <div className="text-[11px] font-medium text-emerald-800/80 dark:text-emerald-300/80">
+                  {paymentSummary.lastPaymentDate
+                    ? `Paid on ${formatDateDDMMYYYY(paymentSummary.lastPaymentDate)} via ${getPaymentMethodLabel(paymentSummary.lastPaymentMethod)}`
+                    : 'Settlement locked in payment ledger'}
+                </div>
+              </div>
+            </div>
+            {latestActivePayment && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => generatePaymentReceiptPDF(latestActivePayment, employee, settings)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 text-xs font-bold hover:bg-emerald-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Receipt
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleShareReceiptWhatsApp(latestActivePayment, employee)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#16A34A] text-white text-xs font-bold hover:bg-[#15803D]"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  WhatsApp
+                </button>
+              </div>
+            )}
+          </div>
+        ) : canManage ? (
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                let targetRecord = record;
+                if (!targetRecord && activeCycle) {
+                  targetRecord = await handleGenerateForEmployeeCycle(employee, activeCycle);
+                }
+                if (!targetRecord) return;
+                if (isDirty) {
+                  targetRecord = (await handleSaveDetailDeductions()) || targetRecord;
+                }
+                const approvedRec: PayrollRecord = {
+                  ...targetRecord,
+                  status: 'approved',
+                  approvedBy: currentUserProfile?.displayName || 'Admin',
+                  clientUpdatedAt: Date.now(),
+                };
+                await savePayroll(approvedRec, false);
+                setSelectedPayrollId(approvedRec.id);
+                setPaymentModalRecord(approvedRec);
+              }}
+              className="sm:col-span-8 w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-[#16A34A] to-[#15803D] hover:opacity-95 active:scale-[0.99] transition-all text-white font-display font-extrabold text-sm sm:text-base shadow-[0_8px_20px_rgba(22,163,74,0.34)] flex items-center justify-center gap-2.5"
+            >
+              <Banknote className="w-5 h-5 shrink-0" />
+              <span>Mark Salary as Paid</span>
+              <span className="px-2 py-0.5 rounded-lg bg-white/20 text-xs font-extrabold tabular-nums">
+                {formatINR(Math.max(0, liveBalance))}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('advances')}
+              className="sm:col-span-4 py-3 px-4 rounded-2xl bg-[#FFF3DC] dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 font-display font-extrabold text-sm hover:opacity-95 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+            >
+              <HandCoins className="w-4 h-4 shrink-0" />
+              <span>Pay Advance</span>
+            </button>
+          </div>
+        ) : null}
+
+        {/* ATTENDANCE SUMMARY CARD */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-[0_4px_16px_rgba(15,23,42,0.05)] space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 font-display font-bold text-sm text-slate-900 dark:text-white">
+              <Users className="w-4 h-4 text-[#1A85FF]" />
+              <span>Attendance Summary</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigateTo('attendance', { attendanceDate: cycleStart })}
+              className="inline-flex items-center gap-0.5 text-xs font-bold text-slate-500 dark:text-slate-400 hover:text-blue-600"
+            >
+              <span>{displayRecord.totalDaysInMonth} Days</span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* 4 Pastel Attendance Stat Tiles */}
+          <div className="grid grid-cols-4 gap-2">
+            <div className="rounded-2xl bg-[#E3FCEB] dark:bg-emerald-950/50 border border-emerald-200/60 dark:border-emerald-800/60 p-2.5 text-center">
+              <div className="w-6 h-6 mx-auto rounded-full bg-emerald-500 text-white flex items-center justify-center">
+                <Check className="w-3.5 h-3.5 stroke-[2.8]" />
+              </div>
+              <div className="font-display tabular-nums text-lg font-extrabold text-slate-900 dark:text-white mt-1 leading-tight">
+                {displayRecord.presentDays}
+              </div>
+              <div className="text-[11px] font-semibold text-emerald-900/80 dark:text-emerald-300">
+                Present
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-[#FFE4EA] dark:bg-rose-950/50 border border-rose-200/60 dark:border-rose-800/60 p-2.5 text-center">
+              <div className="w-6 h-6 mx-auto rounded-full bg-rose-500 text-white flex items-center justify-center">
+                <X className="w-3.5 h-3.5 stroke-[2.8]" />
+              </div>
+              <div className="font-display tabular-nums text-lg font-extrabold text-slate-900 dark:text-white mt-1 leading-tight">
+                {displayRecord.absentDays}
+              </div>
+              <div className="text-[11px] font-semibold text-rose-900/80 dark:text-rose-300">
+                Absent
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-[#FFF4CC] dark:bg-amber-950/50 border border-amber-200/60 dark:border-amber-800/60 p-2.5 text-center">
+              <div className="w-6 h-6 mx-auto rounded-full bg-amber-500 text-white flex items-center justify-center">
+                <Clock className="w-3.5 h-3.5 stroke-[2.5]" />
+              </div>
+              <div className="font-display tabular-nums text-lg font-extrabold text-slate-900 dark:text-white mt-1 leading-tight">
+                {displayRecord.halfDays}
+              </div>
+              <div className="text-[11px] font-semibold text-amber-900/80 dark:text-amber-300">
+                Half Day
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-[#EFE5FF] dark:bg-purple-950/50 border border-purple-200/60 dark:border-purple-800/60 p-2.5 text-center">
+              <div className="w-6 h-6 mx-auto rounded-full bg-purple-500 text-white flex items-center justify-center">
+                <Umbrella className="w-3.5 h-3.5 stroke-[2.4]" />
+              </div>
+              <div className="font-display tabular-nums text-lg font-extrabold text-slate-900 dark:text-white mt-1 leading-tight">
+                {totalLeaveDays}
+              </div>
+              <div className="text-[11px] font-semibold text-purple-900/80 dark:text-purple-300">
+                Leave
+              </div>
+            </div>
+          </div>
+
+          {/* 4 Compact Secondary Chips: Medical Leave, Weekly Off, Holiday, Pending/Unmarked */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="rounded-xl bg-[#ECFEFC] dark:bg-teal-950/40 border border-teal-200/70 dark:border-teal-800/60 px-2.5 py-2 flex items-center gap-2">
+              <HeartPulse className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
+              <div className="min-w-0 leading-tight">
+                <div className="font-display tabular-nums text-xs font-extrabold text-teal-950 dark:text-teal-100">
+                  {medicalLeaveDays}
+                </div>
+                <div className="text-[10px] font-semibold text-teal-700 dark:text-teal-300 truncate">
+                  Medical Leave
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-700/70 px-2.5 py-2 flex items-center gap-2">
+              <Calendar className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0" />
+              <div className="min-w-0 leading-tight">
+                <div className="font-display tabular-nums text-xs font-extrabold text-slate-900 dark:text-white">
+                  {displayRecord.weeklyOffDays}
+                </div>
+                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                  Weekly Off
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-700/70 px-2.5 py-2 flex items-center gap-2">
+              <Gift className="w-4 h-4 text-rose-500 shrink-0" />
+              <div className="min-w-0 leading-tight">
+                <div className="font-display tabular-nums text-xs font-extrabold text-slate-900 dark:text-white">
+                  {displayRecord.holidayDays}
+                </div>
+                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                  Holiday
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-700/70 px-2.5 py-2 flex items-center gap-2">
+              <Hourglass className="w-4 h-4 text-blue-500 shrink-0" />
+              <div className="min-w-0 leading-tight">
+                <div className="font-display tabular-nums text-xs font-extrabold text-slate-900 dark:text-white">
+                  {breakdown.unmarkedWorkingDays}
+                </div>
+                <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                  Pending
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* SALARY BREAKDOWN CARD */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-[0_4px_16px_rgba(15,23,42,0.05)] space-y-3">
+          <button
+            type="button"
+            onClick={() => setBreakdownExpanded((v) => !v)}
+            className="w-full flex items-center justify-between"
+          >
+            <div className="flex items-center gap-2 font-display font-bold text-sm text-slate-900 dark:text-white">
+              <span className="w-6 h-6 rounded-full bg-[#1A85FF] text-white flex items-center justify-center text-xs font-extrabold">
+                ₹
+              </span>
+              <span>Salary Breakdown</span>
+            </div>
+            {breakdownExpanded ? (
+              <ChevronUp className="w-4 h-4 text-slate-500" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-500" />
+            )}
+          </button>
+
+          {breakdownExpanded && (
+            <div className="space-y-3">
+              {/* Earnings Sub-block */}
+              <div className="space-y-2">
+                <div className="rounded-2xl bg-[#E5FAEC] dark:bg-emerald-950/50 px-3.5 py-2.5 flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                    <Users className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>Earnings</span>
+                  </div>
+                  <span className="font-display tabular-nums text-sm font-extrabold text-emerald-800 dark:text-emerald-300">
+                    {formatINR(displayRecord.grossEarnings)}
+                  </span>
+                </div>
+
+                <div className="px-2 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-medium text-slate-700 dark:text-slate-200">
+                        Basic Salary (Payable)
+                      </span>
+                      <span className="block text-[10px] text-slate-400">
+                        {displayRecord.payableWorkingDays} payable day{displayRecord.payableWorkingDays === 1 ? '' : 's'} × {formatINR(breakdown.dailyRate)}/day
+                      </span>
+                    </div>
+                    <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                      {formatINR(displayRecord.monthlyBasicSalary)}
+                    </span>
+                  </div>
+
+                  {medicalLeaveDays > 0 && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl bg-[#ECFEFC] dark:bg-teal-950/35 border border-teal-200/70 dark:border-teal-800/50 px-2.5 py-1.5">
+                      <span className="font-semibold text-teal-900 dark:text-teal-200 flex items-center gap-1.5">
+                        <HeartPulse className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+                        <span>
+                          Medical Leave ({medicalLeaveDays}d ·{' '}
+                          {breakdown.medicalLeavePayMode === 'unpaid'
+                            ? 'Unpaid'
+                            : breakdown.medicalLeavePayMode === 'half_paid'
+                            ? '50% Paid'
+                            : 'Full Paid'}
+                          )
+                        </span>
+                      </span>
+                      <span className="font-mono tabular-nums font-bold text-teal-800 dark:text-teal-300">
+                        {breakdown.medicalLeavePayMode === 'unpaid'
+                          ? '₹0 (Unpaid)'
+                          : `Incl. ${formatINR(breakdown.medicalLeavePay)}`}
+                      </span>
+                    </div>
+                  )}
+
+                  {displayRecord.overtimePay > 0 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-slate-700 dark:text-slate-200">
+                        Overtime ({displayRecord.overtimeHours} hrs)
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                        {formatINR(displayRecord.overtimePay)}
+                      </span>
+                    </div>
+                  )}
+
+                  {displayRecord.allowances > 0 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-slate-700 dark:text-slate-200">
+                        Allowances
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                        {formatINR(displayRecord.allowances)}
+                      </span>
+                    </div>
+                  )}
+
+                  {displayRecord.bonus > 0 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-slate-700 dark:text-slate-200">
+                        Bonus
+                      </span>
+                      <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                        {formatINR(displayRecord.bonus)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Deductions Sub-block */}
+              <div className="space-y-2">
+                <div className="rounded-2xl bg-[#FFE8EE] dark:bg-rose-950/50 px-3.5 py-2.5 flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs font-bold text-rose-900 dark:text-rose-200">
+                    <Coins className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                    <span>Deductions</span>
+                  </div>
+                  <span className="font-display tabular-nums text-sm font-extrabold text-rose-700 dark:text-rose-300">
+                    {formatINR(liveTotalDeductions)}
+                  </span>
+                </div>
+
+                <div className="px-2 space-y-2.5 text-xs">
+                  {canEditInline ? (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="font-semibold text-slate-700 dark:text-slate-200">
+                          Other Deduction
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <span className="text-slate-400 font-semibold">₹</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="any"
+                            value={detailOtherDedDraft}
+                            onChange={(e) => setDetailOtherDedDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSaveDetailDeductions();
+                              }
+                            }}
+                            className="w-24 px-2.5 py-1.5 text-right font-mono font-bold text-rose-700 dark:text-rose-300 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 focus:border-blue-500 outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      {displayRecord.unpaidLeaveDeduction > 0 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-600 dark:text-slate-300">
+                            Unpaid Leave Deduction
+                          </span>
+                          <span className="font-mono font-semibold text-rose-700 dark:text-rose-300">
+                            {formatINR(displayRecord.unpaidLeaveDeduction)}
+                          </span>
+                        </div>
+                      )}
+
+                      {isDirty && (
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveDetailDeductions()}
+                          className="w-full py-2 rounded-xl bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white text-xs font-bold shadow-xs hover:opacity-95"
+                        >
+                          Save Deductions
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-slate-700 dark:text-slate-200">
+                          Other Deduction
+                        </span>
+                        <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
+                          {formatINR(effectiveOther)}
+                        </span>
+                      </div>
+                      {displayRecord.unpaidLeaveDeduction > 0 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-700 dark:text-slate-200">
+                            Unpaid Leave Deduction
+                          </span>
+                          <span className="font-mono tabular-nums font-semibold text-rose-700 dark:text-rose-300">
+                            {formatINR(displayRecord.unpaidLeaveDeduction)}
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Net Salary Payable / Extra Paid Summary Strip */}
+              <div
+                className={`rounded-2xl px-3.5 py-3 flex items-center justify-between gap-2 ${
+                  isExtraPaid
+                    ? 'bg-[#FFE8EE] dark:bg-rose-950/60'
+                    : 'bg-[#E8F3FF] dark:bg-blue-950/60'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <Wallet
+                    className={`w-4 h-4 ${
+                      isExtraPaid ? 'text-rose-600 dark:text-rose-300' : 'text-[#0062E6] dark:text-sky-300'
+                    }`}
+                  />
+                  <span
+                    className={`text-xs font-extrabold ${
+                      isExtraPaid
+                        ? 'text-rose-900 dark:text-rose-200'
+                        : 'text-[#0F3D8A] dark:text-sky-200'
+                    }`}
+                  >
+                    {isExtraPaid ? 'Extra Paid (To Recover)' : 'Net Salary Payable'}
+                  </span>
+                </div>
+                <span
+                  className={`font-display tabular-nums text-lg font-extrabold ${
+                    isExtraPaid
+                      ? 'text-rose-700 dark:text-rose-300'
+                      : 'text-[#0052CC] dark:text-white'
+                  }`}
+                >
+                  {formatINR(liveBalance)}
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* PAYMENT STATUS & PAYMENT HISTORY CARD (Always visible on Individual Payroll Details) */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-[0_4px_16px_rgba(15,23,42,0.05)] space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-display font-bold text-sm text-slate-900 dark:text-white">
+              <Receipt className="w-4 h-4 text-[#16A34A]" />
+              <span>Salary Payouts &amp; Payment History</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => openPaymentHistory(employee.id, 'detail')}
+              className="text-xs font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
+            >
+              Full History →
+            </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2 text-xs">
+            <div className="rounded-2xl bg-[#E8F3FF] dark:bg-blue-950/40 p-2.5">
+              <div className="text-[10px] font-bold text-sky-900/80 dark:text-sky-300">
+                {record && (isPayrollApprovedForPayment(record.status) || record.status === 'paid')
+                  ? 'Approved Net'
+                  : 'Payable Net'}
+              </div>
+              <div className="font-display tabular-nums text-sm font-extrabold text-slate-900 dark:text-white mt-0.5">
+                {formatINR(paymentSummary.approvedAmount)}
+              </div>
+            </div>
+            <div className="rounded-2xl bg-[#E2FDE9] dark:bg-emerald-950/40 p-2.5">
+              <div className="text-[10px] font-bold text-emerald-900/80 dark:text-emerald-300">
+                Paid So Far
+              </div>
+              <div className="font-display tabular-nums text-sm font-extrabold text-emerald-700 dark:text-emerald-300 mt-0.5">
+                {formatINR(paymentSummary.totalPaid)}
+              </div>
+            </div>
+            <div className="rounded-2xl bg-[#FFF6CC] dark:bg-amber-950/40 p-2.5">
+              <div className="text-[10px] font-bold text-amber-900/80 dark:text-amber-300">
+                Remaining
+              </div>
+              <div className="font-display tabular-nums text-sm font-extrabold text-amber-800 dark:text-amber-200 mt-0.5">
+                {formatINR(paymentSummary.remainingBalance)}
+              </div>
+            </div>
+          </div>
+
+          {/* Payment Progress Bar */}
+          <div className="space-y-1">
+            <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  paidPercent >= 100
+                    ? 'bg-[#16A34A]'
+                    : paidPercent > 0
+                    ? 'bg-indigo-500'
+                    : 'bg-amber-400'
+                }`}
+                style={{ width: `${paidPercent}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+              <span>{paidPercent}% disbursed for this period</span>
+              {record?.approvedBy && <span>Approved by {record.approvedBy}</span>}
+            </div>
+          </div>
+
+          {/* Recorded Payment Transactions for Current Period */}
+          {paymentSummary.allPayments.length > 0 ? (
+            <div className="space-y-2 pt-1">
+              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                This Period&apos;s Payouts ({paymentSummary.allPayments.length})
+              </div>
+              {paymentSummary.allPayments.map((pm) => {
+                const isRev = pm.status === 'reversed';
+                return (
+                  <div
+                    key={pm.id}
+                    className={`rounded-2xl border p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                      isRev
+                        ? 'bg-rose-50/60 dark:bg-rose-950/20 border-rose-200/70 dark:border-rose-900/60 opacity-85'
+                        : 'bg-slate-50/80 dark:bg-slate-800/60 border-slate-200/70 dark:border-slate-700/70'
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                          className={`font-display tabular-nums font-extrabold text-sm ${
+                            isRev
+                              ? 'line-through text-rose-600 dark:text-rose-400'
+                              : 'text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {formatINR(pm.amountPaid)}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">
+                          {getPaymentMethodLabel(pm.paymentMethod)}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold capitalize ${
+                            pm.status === 'completed'
+                              ? 'bg-[#D1FAE5] text-[#047857]'
+                              : pm.status === 'partial'
+                              ? 'bg-[#E0E7FF] text-[#3730A3]'
+                              : 'bg-[#FFE4EA] text-[#BE123C]'
+                          }`}
+                        >
+                          {pm.status}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                        {formatDateDDMMYYYY(pm.paymentDate)} · {pm.receiptNumber}
+                        {pm.transactionRef ? ` · Ref: ${pm.transactionRef}` : ''}
+                      </div>
+                      {pm.remarks && (
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                          Remarks: {pm.remarks}
+                        </div>
+                      )}
+                      <div className="text-[10px] text-slate-400">
+                        Recorded by {pm.recordedByName}
+                        {isRev && pm.reversalReason ? ` · Reversed: ${pm.reversalReason}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => generatePaymentReceiptPDF(pm, employee, settings)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#0062E6] dark:text-sky-300 text-[11px] font-bold hover:bg-blue-50 dark:hover:bg-slate-800"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Receipt
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleShareReceiptWhatsApp(pm, employee)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#E2FDE9] dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold hover:opacity-90"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        WhatsApp
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="rounded-2xl bg-slate-50/80 dark:bg-slate-800/50 border border-dashed border-slate-200 dark:border-slate-700 px-3.5 py-3 text-xs text-slate-500 dark:text-slate-400">
+              No payouts recorded for this salary period yet. Payouts are tracked separately from salary calculations once approved.
+            </div>
+          )}
+
+          {/* Previous Cycles Payment History for this Employee */}
+          {otherCyclePayments.length > 0 && (
+            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                  Previous Payouts ({otherCyclePayments.length})
+                </span>
+                {otherCyclePayments.length > 3 && (
+                  <button
+                    type="button"
+                    onClick={() => openPaymentHistory(employee.id, 'detail')}
+                    className="text-[11px] font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
+                  >
+                    View all {otherCyclePayments.length}
+                  </button>
+                )}
+              </div>
+              {otherCyclePayments.slice(0, 3).map((pm) => {
+                const isRev = pm.status === 'reversed';
+                return (
+                  <div
+                    key={pm.id}
+                    className="rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-2.5 text-xs flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={`font-display tabular-nums font-extrabold ${
+                            isRev
+                              ? 'line-through text-rose-600'
+                              : 'text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {formatINR(pm.amountPaid)}
+                        </span>
+                        <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                          · {getPaymentMethodLabel(pm.paymentMethod)}
+                        </span>
+                        <span className="text-[10px] text-slate-400 font-mono">
+                          · {formatDateDDMMYYYY(pm.paymentDate)}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        Period: {formatCompactPeriod(pm.payrollStartDate, pm.payrollEndDate)}
+                        {pm.transactionRef ? ` · Ref: ${pm.transactionRef}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => generatePaymentReceiptPDF(pm, employee, settings)}
+                      className="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#0062E6] dark:text-sky-300 text-[11px] font-bold shrink-0"
+                    >
+                      Receipt
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* BOTTOM ACTION BUTTONS: View Calculation | Payslip | Generate / Approve / Receipt */}
+        <div className="grid grid-cols-12 gap-2.5 pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              setEditingAllowances(false);
+              setShowCalcModal(true);
+            }}
+            className="col-span-5 sm:col-span-4 inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 shadow-2xs"
+          >
+            <Eye className="w-4 h-4 text-[#1A85FF] shrink-0" />
+            <span className="truncate">View Calculation</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              let targetRecord = record;
+              if (targetRecord && isDirty) {
+                targetRecord = (await handleSaveDetailDeductions()) || targetRecord;
+              }
+              generatePayslipPDF(targetRecord || displayRecord, employee, settings);
+            }}
+            className="col-span-3 sm:col-span-3 inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 shadow-2xs"
+          >
+            <Download className="w-4 h-4 text-[#1A85FF] shrink-0" />
+            <span>Payslip</span>
+          </button>
+
+          <div className="col-span-4 sm:col-span-5">
+            {!record ? (
+              canManage && activeCycle ? (
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateForEmployeeCycle(employee, activeCycle)}
+                  className="w-full h-full inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white text-xs font-bold hover:opacity-95 shadow-[0_4px_12px_rgba(0,98,230,0.28)]"
+                >
+                  <Calculator className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Generate</span>
+                </button>
+              ) : (
+                <div className="w-full h-full inline-flex items-center justify-center px-3 py-3 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 text-xs font-bold">
+                  Pending
+                </div>
+              )
+            ) : isPayrollEditableStatus(record.status) ? (
+              canManage ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const saved = isDirty
+                      ? (await handleSaveDetailDeductions()) || record
+                      : record;
+                    await handleApprovePayroll(saved);
+                  }}
+                  className="w-full h-full inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold shadow-[0_4px_12px_rgba(22,163,74,0.28)]"
+                >
+                  <Check className="w-4 h-4 stroke-[2.6] shrink-0" />
+                  <span className="truncate">Approve Payroll</span>
+                </button>
+              ) : (
+                <div className="w-full h-full inline-flex items-center justify-center px-3 py-3 rounded-2xl bg-amber-100 text-amber-800 text-xs font-bold">
+                  {getPayrollStatusLabel(record.status)}
+                </div>
+              )
+            ) : isPayrollApprovedForPayment(record.status) ? (
+              canManage ? (
+                <button
+                  type="button"
+                  onClick={() => setPaymentModalRecord(record)}
+                  className="w-full h-full inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-extrabold shadow-[0_4px_12px_rgba(22,163,74,0.28)]"
+                >
+                  <Banknote className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Pay Salary</span>
+                </button>
+              ) : (
+                <div className="w-full h-full inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{getPayrollStatusLabel(record.status)}</span>
+                </div>
+              )
+            ) : latestActivePayment ? (
+              <button
+                type="button"
+                onClick={() => generatePaymentReceiptPDF(latestActivePayment, employee, settings)}
+                className="w-full h-full inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl bg-[#D1FAE5] dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 text-xs font-extrabold hover:opacity-90"
+              >
+                <Receipt className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Receipt PDF</span>
+              </button>
+            ) : (
+              <div className="w-full h-full inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl bg-[#D1FAE5] dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Paid</span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* SIMPLE STEP-BY-STEP CALCULATION MODAL (opened from "View Calculation") */}
+        {showCalcModal && (
+          <div
+            className="fixed inset-0 z-[60] bg-slate-950/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-3 pb-24 sm:p-4 overflow-y-auto"
+            onClick={() => setShowCalcModal(false)}
+          >
+            <div
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl w-full max-w-md max-h-[85vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-slate-800">
+                <div>
+                  <h3 className="font-display font-extrabold text-base text-slate-900 dark:text-white">
+                    {editingAllowances ? 'Edit Adjustments' : 'Simple Salary Calculation'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {employee.fullName} · {formatCompactPeriod(cycleStart, cycleEnd)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCalcModal(false)}
+                  className="p-1.5 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {editingAllowances && record && canEditInline ? (
+                <form onSubmit={handleSaveAllowancesForm} className="space-y-3 text-xs">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                        Allowances (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={adjForm.allowances}
+                        onChange={(e) => setAdjForm({ ...adjForm, allowances: e.target.value })}
+                        className="w-full px-3 py-2 font-mono border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                        Bonus (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={adjForm.bonus}
+                        onChange={(e) => setAdjForm({ ...adjForm, bonus: e.target.value })}
+                        className="w-full px-3 py-2 font-mono border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div className="col-span-2">
+                      <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                        Other Deductions (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="any"
+                        value={adjForm.otherDeductions}
+                        onChange={(e) => setAdjForm({ ...adjForm, otherDeductions: e.target.value })}
+                        className="w-full px-3 py-2 font-mono border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                      Notes
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={300}
+                      value={adjForm.notes}
+                      onChange={(e) => setAdjForm({ ...adjForm, notes: e.target.value })}
+                      placeholder="Optional note..."
+                      className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingAllowances(false)}
+                      className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-xl bg-[#16A34A] text-white font-bold"
+                    >
+                      Save Adjustments
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="space-y-3 text-xs">
+                  {/* Step 1 */}
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3.5 space-y-1">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-blue-600 dark:text-blue-400">
+                      Step 1 · Daily Salary Rate
+                    </div>
+                    <div className="font-semibold text-slate-800 dark:text-slate-100">
+                      {employee.monthlySalary > 0
+                        ? `${formatINR(employee.monthlySalary)} monthly ÷ ${breakdown.basisDays} days = ${formatINR(breakdown.dailyRate)} / day`
+                        : `${formatINR(breakdown.dailyRate)} daily wage`}
+                    </div>
+                  </div>
+
+                  {/* Step 2 */}
+                  <div className="rounded-2xl bg-[#E5FAEC] dark:bg-emerald-950/40 p-3.5 space-y-1">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                      Step 2 · Salary Earned (+)
+                    </div>
+                    <div className="flex justify-between font-medium text-slate-800 dark:text-slate-200">
+                      <span>
+                        {displayRecord.payableWorkingDays} payable day{displayRecord.payableWorkingDays === 1 ? '' : 's'} × {formatINR(breakdown.dailyRate)}
+                      </span>
+                      <span className="font-mono font-bold">{formatINR(displayRecord.monthlyBasicSalary)}</span>
+                    </div>
+                    {displayRecord.overtimePay > 0 && (
+                      <div className="flex justify-between text-slate-700 dark:text-slate-300">
+                        <span>Overtime ({displayRecord.overtimeHours}h)</span>
+                        <span className="font-mono">+{formatINR(displayRecord.overtimePay)}</span>
+                      </div>
+                    )}
+                    {displayRecord.allowances + displayRecord.bonus > 0 && (
+                      <div className="flex justify-between text-slate-700 dark:text-slate-300">
+                        <span>Allowances &amp; Bonus</span>
+                        <span className="font-mono">
+                          +{formatINR(displayRecord.allowances + displayRecord.bonus)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between pt-1.5 border-t border-emerald-200/70 dark:border-emerald-800 font-extrabold text-emerald-900 dark:text-emerald-200">
+                      <span>Total Earned</span>
+                      <span className="font-mono">{formatINR(displayRecord.grossEarnings)}</span>
+                    </div>
+                  </div>
+
+                  {/* Step 3 */}
+                  <div className="rounded-2xl bg-[#FFE8EE] dark:bg-rose-950/40 p-3.5 space-y-1">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-rose-700 dark:text-rose-300">
+                      Step 3 · Deductions (−)
+                    </div>
+                    <div className="flex justify-between text-slate-700 dark:text-slate-300">
+                      <span>Other Deductions</span>
+                      <span className="font-mono">{formatINR(effectiveOther)}</span>
+                    </div>
+                    {displayRecord.unpaidLeaveDeduction > 0 && (
+                      <div className="flex justify-between text-slate-700 dark:text-slate-300">
+                        <span>Unpaid Leave Deduction</span>
+                        <span className="font-mono">{formatINR(displayRecord.unpaidLeaveDeduction)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between pt-1.5 border-t border-rose-200/70 dark:border-rose-800 font-extrabold text-rose-900 dark:text-rose-200">
+                      <span>Total Deductions</span>
+                      <span className="font-mono">− {formatINR(liveTotalDeductions)}</span>
+                    </div>
+                  </div>
+
+                  {/* Step 4 Final Answer */}
+                  <div
+                    className={`rounded-2xl p-3.5 border ${
+                      isExtraPaid
+                        ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800'
+                        : 'bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`font-extrabold ${
+                          isExtraPaid
+                            ? 'text-rose-900 dark:text-rose-200'
+                            : 'text-blue-950 dark:text-blue-200'
+                        }`}
+                      >
+                        {isExtraPaid
+                          ? 'EXTRA PAID (TO RECOVER)'
+                          : isSettled
+                          ? 'ALL SETTLED'
+                          : 'NET TO PAY EMPLOYEE'}
+                      </span>
+                      <span
+                        className={`font-display tabular-nums text-lg font-extrabold ${
+                          isExtraPaid
+                            ? 'text-rose-700 dark:text-rose-300'
+                            : 'text-[#0052CC] dark:text-white'
+                        }`}
+                      >
+                        {formatINR(liveBalance)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+                      {isExtraPaid
+                        ? `Deductions (${formatINR(liveTotalDeductions)}) are higher than Earned (${formatINR(displayRecord.grossEarnings)}) by ${formatINR(Math.abs(liveBalance))}. You have paid ${formatINR(Math.abs(liveBalance))} extra.`
+                        : `Earned (${formatINR(displayRecord.grossEarnings)}) − Deductions (${formatINR(liveTotalDeductions)}) = ${formatINR(liveBalance)}.`}
+                    </p>
+                  </div>
+
+                  <div className="flex justify-between items-center pt-1">
+                    {canEditInline && record ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdjForm({
+                            allowances: String(record.allowances ?? 0),
+                            bonus: String(record.bonus ?? 0),
+                            otherDeductions: String(effectiveOther),
+                            notes: record.notes || '',
+                          });
+                          setEditingAllowances(true);
+                        }}
+                        className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Edit Bonus / Allowances
+                      </button>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowCalcModal(false)}
+                      className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* COMPLETE SALARY PAYMENT MODAL (Form → Explicit Confirmation → PDF Receipt & WhatsApp) */}
+        {paymentModalRecord && (
+          <SalaryPaymentModal
+            payroll={paymentModalRecord}
+            employee={employee}
+            onClose={() => setPaymentModalRecord(null)}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // SCREEN 1: PAYROLL OVERVIEW (DEFAULT SCREEN)
+  // ============================================================================
+  const listSectionTitle =
+    overviewTab === 'overview'
+      ? showAllDueList
+        ? 'All Staff Payrolls'
+        : 'Salary Due Soon'
+      : overviewTab === 'generate'
+      ? 'Ready to Generate'
+      : overviewTab === 'pending'
+      ? 'Pending & Under Review'
+      : overviewTab === 'approved'
+      ? 'Approved Payrolls'
+      : 'Paid Salaries';
+
+  return (
+    <div className="max-w-4xl mx-auto space-y-5 pb-4">
+      {/* 1. Payroll Title Row + Payment History Button */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#FFF3C4] to-[#FFE082] dark:from-amber-950/80 dark:to-amber-900/50 border border-amber-200/80 dark:border-amber-800 flex items-center justify-center shadow-xs shrink-0">
+            <Wallet className="w-6 h-6 text-[#D97706] dark:text-amber-300" />
+          </div>
+          <div>
+            <h2 className="font-display text-xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-tight">
+              Payroll
+            </h2>
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mt-0.5">
+              Manage salary, approvals and payments
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {isSuperAdmin && (payrolls.length > 0 || salaryPayments.length > 0) && (
+            <button
+              type="button"
+              onClick={() => {
+                setClearPayrollIncludeAdvances(false);
+                setClearPayrollModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold shadow-2xs hover:bg-rose-100 dark:hover:bg-rose-950 transition"
+              title="Clear all payroll statements and salary payment entries"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Clear All</span>
+              <span className="sm:hidden">Clear</span>
+            </button>
+          )}
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => navigateTo('advances')}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-2xl bg-[#FFF3DC] dark:bg-amber-950/60 border border-amber-200/80 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs font-bold shadow-2xs hover:opacity-95"
+            >
+              <HandCoins className="w-4 h-4" />
+              <span className="hidden sm:inline">Pay Advance</span>
+              <span className="sm:hidden">Advance</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => openPaymentHistory('all', 'overview')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-[#0062E6] dark:text-sky-300 text-xs font-bold shadow-2xs hover:bg-blue-50/60 dark:hover:bg-slate-800"
+          >
+            <Receipt className="w-4 h-4" />
+            <span>History</span>
+            {overviewStats.activePaymentCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-950 text-[#0052CC] dark:text-sky-200 text-[10px] font-extrabold">
+                {overviewStats.activePaymentCount}
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* 2. 5 Rounded Mode Tabs (Overview | Generate | Pending [badge] | Approved | Paid) */}
+      <div className="grid grid-cols-5 gap-2">
+        {(
+          [
+            { id: 'overview', label: 'Overview', icon: BarChart3, badge: 0 },
+            { id: 'generate', label: 'Generate', icon: Calculator, badge: 0 },
+            { id: 'pending', label: 'Pending', icon: Clock, badge: overviewStats.pendingBadgeCount },
+            { id: 'approved', label: 'Approved', icon: CheckCircle2, badge: overviewStats.approvedCount },
+            { id: 'paid', label: 'Paid', icon: Coins, badge: 0 },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = overviewTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setOverviewTab(tab.id);
+                setShowAllDueList(false);
+              }}
+              className={`relative flex flex-col items-center justify-center gap-1 py-2.5 px-1 rounded-2xl text-[11px] font-bold transition-all active:scale-95 ${
+                active
+                  ? 'bg-gradient-to-b from-[#1E88FF] to-[#0062E6] text-white shadow-[0_6px_16px_rgba(0,98,230,0.3)]'
+                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-100 dark:border-slate-800 shadow-[0_2px_8px_rgba(15,23,42,0.04)] hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span className="truncate max-w-full">{tab.label}</span>
+              {tab.badge > 0 && (
+                <span className="absolute -top-1.5 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-extrabold flex items-center justify-center shadow-xs border-2 border-white dark:border-slate-900">
+                  {tab.badge > 99 ? '99+' : tab.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 3. Four Colorful Pastel KPI Cards: Total Payroll | Pending Salary | Approved Salary | Salary Paid */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+        {/* Card 1: Mint Green - Total Payroll */}
+        <button
+          type="button"
+          onClick={() => setOverviewTab('overview')}
+          className="text-left rounded-3xl bg-gradient-to-br from-[#E2FDE9] to-[#C4F6D4] dark:from-emerald-950/70 dark:to-emerald-900/40 border border-emerald-200/70 dark:border-emerald-800/70 p-3 sm:p-3.5 shadow-2xs hover:opacity-95 transition-opacity"
+        >
+          <div className="flex items-center gap-1.5">
+            <div className="w-7 h-7 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+              <Banknote className="w-4 h-4" />
+            </div>
+            <span className="text-[11px] font-bold text-emerald-950/80 dark:text-emerald-200 leading-tight">
+              Total Payroll
+            </span>
+          </div>
+          <div className="mt-2 font-display tabular-nums text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
+            {formatINR(overviewStats.totalPayroll)}
+          </div>
+        </button>
+
+        {/* Card 2: Soft Yellow - Pending Salary */}
+        <button
+          type="button"
+          onClick={() => setOverviewTab('pending')}
+          className="text-left rounded-3xl bg-gradient-to-br from-[#FFF6CC] to-[#FFE794] dark:from-amber-950/70 dark:to-amber-900/40 border border-amber-200/70 dark:border-amber-800/70 p-3 sm:p-3.5 shadow-2xs hover:opacity-95 transition-opacity"
+        >
+          <div className="flex items-center gap-1.5">
+            <div className="w-7 h-7 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <Clock className="w-4 h-4" />
+            </div>
+            <span className="text-[11px] font-bold text-amber-950/80 dark:text-amber-200 leading-tight">
+              Pending Salary
+            </span>
+          </div>
+          <div className="mt-2 font-display tabular-nums text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
+            {formatINR(overviewStats.pendingSalary)}
+          </div>
+        </button>
+
+        {/* Card 3: Soft Blue - Approved Salary */}
+        <button
+          type="button"
+          onClick={() => setOverviewTab('approved')}
+          className="text-left rounded-3xl bg-gradient-to-br from-[#E4F3FF] to-[#C9E5FF] dark:from-sky-950/70 dark:to-sky-900/40 border border-sky-200/70 dark:border-sky-800/70 p-3 sm:p-3.5 shadow-2xs hover:opacity-95 transition-opacity"
+        >
+          <div className="flex items-center gap-1.5">
+            <div className="w-7 h-7 rounded-xl bg-[#1A85FF]/15 text-[#0062E6] dark:text-sky-300 flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-4 h-4" />
+            </div>
+            <span className="text-[11px] font-bold text-sky-950/80 dark:text-sky-200 leading-tight">
+              Approved Salary
+            </span>
+          </div>
+          <div className="mt-2 font-display tabular-nums text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
+            {formatINR(overviewStats.approvedSalary)}
+          </div>
+        </button>
+
+        {/* Card 4: Soft Purple - Salary Paid */}
+        <button
+          type="button"
+          onClick={() => openPaymentHistory('all', 'overview')}
+          className="text-left rounded-3xl bg-gradient-to-br from-[#F1E8FF] to-[#DFCEFF] dark:from-purple-950/70 dark:to-purple-900/40 border border-purple-200/70 dark:border-purple-800/70 p-3 sm:p-3.5 shadow-2xs hover:opacity-95 transition-opacity"
+        >
+          <div className="flex items-center gap-1.5">
+            <div className="w-7 h-7 rounded-xl bg-purple-600 text-white flex items-center justify-center shrink-0">
+              <Check className="w-3.5 h-3.5 stroke-[2.8]" />
+            </div>
+            <span className="text-[11px] font-bold text-purple-950/80 dark:text-purple-200 leading-tight">
+              Salary Paid
+            </span>
+          </div>
+          <div className="mt-2 font-display tabular-nums text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
+            {formatINR(overviewStats.salaryPaid)}
+          </div>
+        </button>
+      </div>
+
+      {/* 4. Employee Payroll List Section (Salary Due Soon / Filtered Tab) */}
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <div className="flex items-center gap-2 font-display font-extrabold text-sm sm:text-base text-slate-900 dark:text-white">
+            <Calendar className="w-4 h-4 text-[#1A85FF]" />
+            <span>{listSectionTitle}</span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {overviewTab === 'paid' && (
+              <button
+                type="button"
+                onClick={() => openPaymentHistory('all', 'overview')}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
+              >
+                <span>Payment History</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            )}
+            {overviewTab === 'generate' && canManage && overviewStats.ungeneratedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleBulkGenerateMissing()}
+                className="px-3 py-1 rounded-xl bg-[#0062E6] text-white text-[11px] font-bold shadow-xs"
+              >
+                Generate All ({overviewStats.ungeneratedCount})
+              </button>
+            )}
+            {overviewTab === 'overview' && currentCycleRows.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowAllDueList((v) => !v)}
+                className="inline-flex items-center gap-0.5 text-xs font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
+              >
+                <span>{showAllDueList ? 'Show Less' : 'View All'}</span>
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Optional compact search bar when View All is expanded or > 8 rows */}
+        {(showAllDueList || currentCycleRows.length > 8) && (
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={overviewSearch}
+              onChange={(e) => setOverviewSearch(e.target.value)}
+              placeholder="Search staff by name, code, or role..."
+              className="w-full pl-10 pr-4 py-2.5 text-xs rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:border-blue-500"
+            />
+          </div>
+        )}
+
+        {/* Rounded White Card List */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl shadow-[0_6px_20px_rgba(15,23,42,0.05)] divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
+          {displayedOverviewRows.length === 0 ? (
+            <div className="py-10 px-4 text-center space-y-2">
+              <div className="w-12 h-12 mx-auto rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
+                <Wallet className="w-6 h-6" />
+              </div>
+              <div className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                {activeEmployees.length === 0
+                  ? 'No active employees yet'
+                  : overviewTab === 'generate'
+                  ? 'All current cycles are already generated!'
+                  : `No ${overviewTab} payroll records found`}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {activeEmployees.length === 0
+                  ? 'Add employees with their joining dates to activate individual monthly payroll.'
+                  : 'Switch tabs or use Bulk Generate below.'}
+              </p>
+            </div>
+          ) : (
+            displayedOverviewRows.map((row) => {
+              const amount = row.payroll ? row.payroll.netSalary : row.previewRecord.netSalary;
+              const isExtra = amount < 0;
+              const rowPaySummary =
+                row.payroll && row.payroll.status === 'partially_paid'
+                  ? getPayrollPaymentSummary(row.payroll, salaryPayments)
+                  : null;
+              return (
+                <button
+                  key={row.key}
+                  type="button"
+                  onClick={() => openEmployeeDetail(row)}
+                  className="w-full px-3.5 sm:px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-blue-50/40 dark:hover:bg-slate-800/60 transition-colors active:bg-blue-50/70"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {renderAvatar(row.employee, 'md')}
+                    <div className="min-w-0">
+                      <div className="font-display font-bold text-sm text-slate-900 dark:text-white truncate">
+                        {row.employee.fullName}
+                      </div>
+                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                        {row.employee.employeeCode} · {row.employee.designation || row.employee.department}
+                      </div>
+                      <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 mt-0.5">
+                        <Calendar className="w-3 h-3 text-[#1A85FF] shrink-0" />
+                        <span>{formatCompactPeriod(row.cycle.startDate, row.cycle.endDate)}</span>
+                      </div>
+                      {rowPaySummary && (
+                        <div className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 mt-0.5">
+                          Paid {formatINR(rowPaySummary.totalPaid)} · Due{' '}
+                          {formatINR(rowPaySummary.remainingBalance)}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {canManage &&
+                      row.payroll &&
+                      isPayrollApprovedForPayment(row.payroll.status) && (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPaymentModalRecord(row.payroll);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setPaymentModalRecord(row.payroll);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-[11px] font-extrabold shadow-2xs inline-flex items-center gap-1"
+                        >
+                          <Banknote className="w-3.5 h-3.5" />
+                          Pay
+                        </span>
+                      )}
+                    <div className="text-right">
+                      <div
+                        className={`font-display tabular-nums text-sm sm:text-base font-extrabold ${
+                          isExtra
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-900 dark:text-white'
+                        }`}
+                      >
+                        {formatINR(amount)}
+                      </div>
+                      <div className="mt-0.5 flex justify-end">
+                        {renderStatusPill(row.payroll, amount)}
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* 5. Quick Actions (4 Pastel Tiles matching the approved design) */}
+      <div className="space-y-2.5 pt-1">
+        <div className="flex items-center gap-1.5 font-display font-extrabold text-sm sm:text-base text-slate-900 dark:text-white px-0.5">
+          <Zap className="w-4 h-4 text-amber-500 fill-amber-400" />
+          <span>Quick Actions</span>
+        </div>
+
+        <div className="grid grid-cols-4 gap-2.5 sm:gap-3">
+          <button
+            type="button"
+            onClick={() => openPaymentHistory('all', 'overview')}
+            className="rounded-2xl bg-gradient-to-b from-[#DFFCE8] to-[#C1F4D2] dark:from-emerald-950/70 dark:to-emerald-900/40 border border-emerald-200/70 dark:border-emerald-800/70 p-3 flex flex-col items-center justify-center text-center gap-1.5 shadow-2xs hover:opacity-95 active:scale-95 transition-all"
+          >
+            <div className="w-9 h-9 rounded-xl bg-white/80 dark:bg-emerald-900/70 text-emerald-600 dark:text-emerald-300 flex items-center justify-center shadow-2xs">
+              <Receipt className="w-5 h-5" />
+            </div>
+            <span className="text-[11px] font-bold text-slate-800 dark:text-emerald-100 leading-tight">
+              Payment History
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setScreen('tools')}
+            className="rounded-2xl bg-gradient-to-b from-[#E4F3FF] to-[#CBE7FF] dark:from-sky-950/70 dark:to-sky-900/40 border border-sky-200/70 dark:border-sky-800/70 p-3 flex flex-col items-center justify-center text-center gap-1.5 shadow-2xs hover:opacity-95 active:scale-95 transition-all"
+          >
+            <div className="w-9 h-9 rounded-xl bg-white/80 dark:bg-sky-900/70 text-[#0062E6] dark:text-sky-300 flex items-center justify-center shadow-2xs">
+              <Calculator className="w-5 h-5" />
+            </div>
+            <span className="text-[11px] font-bold text-slate-800 dark:text-sky-100 leading-tight">
+              Calculate Payroll
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleBulkGenerateMissing()}
+            className="rounded-2xl bg-gradient-to-b from-[#FFE6F0] to-[#FFCFE2] dark:from-pink-950/70 dark:to-pink-900/40 border border-pink-200/70 dark:border-pink-800/70 p-3 flex flex-col items-center justify-center text-center gap-1.5 shadow-2xs hover:opacity-95 active:scale-95 transition-all"
+          >
+            <div className="w-9 h-9 rounded-xl bg-white/80 dark:bg-pink-900/70 text-rose-500 dark:text-pink-300 flex items-center justify-center shadow-2xs">
+              <Layers className="w-5 h-5" />
+            </div>
+            <span className="text-[11px] font-bold text-slate-800 dark:text-pink-100 leading-tight">
+              Bulk Generate
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateTo('settings')}
+            className="rounded-2xl bg-gradient-to-b from-[#F2E9FF] to-[#E2D0FF] dark:from-purple-950/70 dark:to-purple-900/40 border border-purple-200/70 dark:border-purple-800/70 p-3 flex flex-col items-center justify-center text-center gap-1.5 shadow-2xs hover:opacity-95 active:scale-95 transition-all"
+          >
+            <div className="w-9 h-9 rounded-xl bg-white/80 dark:bg-purple-900/70 text-purple-600 dark:text-purple-300 flex items-center justify-center shadow-2xs">
+              <Settings className="w-5 h-5" />
+            </div>
+            <span className="text-[11px] font-bold text-slate-800 dark:text-purple-100 leading-tight">
+              Payroll Settings
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Salary Payment Modal when triggered directly from Payroll Overview "Pay" button */}
+      {paymentModalRecord && (
+        <SalaryPaymentModal
+          payroll={paymentModalRecord}
+          employee={employees.find((e) => e.id === paymentModalRecord.employeeId)}
+          onClose={() => setPaymentModalRecord(null)}
+        />
+      )}
+
+      {/* Clear All Payroll Entries Confirmation Modal (portaled above header/nav) */}
+      {clearPayrollModalOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[90] bg-slate-950/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 sm:p-4"
+            onClick={() => !clearingAllPayroll && setClearPayrollModalOpen(false)}
+          >
+            <div
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-md w-full overflow-hidden shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="bg-gradient-to-r from-rose-600 to-red-600 px-5 py-4 flex items-center justify-between gap-3 text-white">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+                    <Trash2 className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-display font-extrabold text-sm sm:text-base truncate">
+                      Clear All Payroll Entries?
+                    </h3>
+                    <p className="text-[11px] text-rose-100 truncate">
+                      Employees &amp; attendance stay untouched
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={clearingAllPayroll}
+                  onClick={() => setClearPayrollModalOpen(false)}
+                  aria-label="Close"
+                  className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 text-xs">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Payroll Statements
+                    </div>
+                    <div className="font-mono font-extrabold text-lg text-slate-900 dark:text-white tabular-nums mt-0.5">
+                      {payrolls.length}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Salary Payments
+                    </div>
+                    <div className="font-mono font-extrabold text-lg text-slate-900 dark:text-white tabular-nums mt-0.5">
+                      {salaryPayments.length}
+                    </div>
+                  </div>
+                </div>
+
+                {advances.length > 0 && (
+                  <label className="cursor-pointer flex items-center justify-between gap-3 p-3 rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/35">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={clearPayrollIncludeAdvances}
+                        onChange={(e) => setClearPayrollIncludeAdvances(e.target.checked)}
+                        className="w-4 h-4 accent-rose-600 rounded"
+                      />
+                      <span className="font-bold text-slate-800 dark:text-slate-100">
+                        Also clear {advances.length} Salary Advance(s)
+                      </span>
+                    </div>
+                  </label>
+                )}
+
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  This permanently removes all generated payroll statements and salary payment receipts from both this device and Firebase Cloud so you can regenerate salaries cleanly from scratch.
+                </p>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={clearingAllPayroll}
+                    onClick={() => setClearPayrollModalOpen(false)}
+                    className="min-h-[44px] px-4 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={clearingAllPayroll}
+                    onClick={async () => {
+                      setClearingAllPayroll(true);
+                      try {
+                        await clearAttendanceAndSalaryEntries({
+                          clearAttendance: false,
+                          clearSalary: true,
+                          clearLeaves: false,
+                          clearAdvances: clearPayrollIncludeAdvances,
+                        });
+                        setClearPayrollModalOpen(false);
+                      } finally {
+                        setClearingAllPayroll(false);
+                      }
+                    }}
+                    className="flex-1 sm:flex-none min-h-[44px] px-5 py-2 rounded-2xl bg-gradient-to-r from-rose-600 to-red-600 text-white font-extrabold shadow-md shadow-rose-600/25 inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>
+                      {clearingAllPayroll ? 'Clearing Payroll...' : 'Clear All Payroll'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+};

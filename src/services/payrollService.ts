@@ -1,0 +1,927 @@
+import type {
+  AttendanceRecord,
+  BusinessSettings,
+  Employee,
+  LeaveRequest,
+  MedicalLeavePayMode,
+  PayrollRecord,
+  SalaryAdvance,
+} from '../types/models';
+import {
+  dayNameToIndex,
+  diffDaysISO,
+  formatShortDate,
+  getCurrentEmployeePayrollCycle,
+  getDateRangeISO,
+  getDaysInMonth,
+  getEmployeePayrollCycleByNumber,
+  getEmployeePayrollCycles,
+  getPayrollPeriodLabel,
+  getTodayISO,
+  hasOverlappingPayrollPeriod,
+  type EmployeePayrollCycle,
+} from '../utils/calculations';
+
+export type ProrationMode = 'auto' | 'monthly_with_deductions' | 'strict_attendance_prorata';
+
+export type AppliedProrationBasis =
+  | 'monthly_with_deductions'
+  | 'daily_wage_prorata'
+  | 'strict_attendance_prorata';
+
+export interface AdvanceRecoveryAllocation {
+  advanceId: string;
+  advanceDate: string;
+  reason: string;
+  scheduledRecovery: number;
+  appliedRecovery: number;
+  remainingAfter: number;
+}
+
+export interface PayrollProRataBreakdown {
+  prorationBasis: AppliedProrationBasis;
+  basisDays: number;
+  totalDaysInCycle: number;
+  unmarkedWorkingDays: number;
+  dailyRate: number;
+  hourlyOvertimeRate: number;
+  proRataFactor: number;
+  presentDaysPay: number;
+  halfDaysPay: number;
+  paidLeavePay: number;
+  medicalLeaveDays: number;
+  medicalLeavePay: number;
+  medicalLeaveDeduction: number;
+  medicalLeavePayMode: MedicalLeavePayMode;
+  weeklyOffAndHolidayPay: number;
+  earnedBasicPay: number;
+  absentDeduction: number;
+  unpaidLeaveDeductionPart: number;
+  halfDayDeduction: number;
+  unmarkedDeduction: number;
+  totalUnpaidUnits: number;
+  advanceAllocations: AdvanceRecoveryAllocation[];
+}
+
+export interface PayrollCalculationInput {
+  employee: Employee;
+  payrollStartDate?: string;
+  payrollEndDate?: string;
+  cycleNumber?: number;
+  monthYYYYMM?: string;
+  attendanceRecords: AttendanceRecord[];
+  approvedLeaves: LeaveRequest[];
+  activeAdvances: SalaryAdvance[];
+  settings: BusinessSettings;
+  allowances?: number;
+  bonus?: number;
+  otherDeductions?: number;
+  overrideAdvanceRecovery?: number;
+  autoRecoverAdvances?: boolean;
+  prorationMode?: ProrationMode;
+  referenceDateISO?: string;
+  adminEmails: string[];
+}
+
+export interface PayrollCalculationResult {
+  record: PayrollRecord;
+  breakdown: PayrollProRataBreakdown;
+}
+
+export type PayrollGenerationOutcome =
+  | {
+      ok: true;
+      record: PayrollRecord;
+      breakdown: PayrollProRataBreakdown;
+    }
+  | {
+      ok: false;
+      code: 'DUPLICATE' | 'OVERLAP';
+      message: string;
+      conflictingPayroll?: PayrollRecord;
+    };
+
+export interface EmployeeCycleSchedule {
+  employee: Employee;
+  cycles: EmployeePayrollCycle[];
+  currentCycle: EmployeePayrollCycle;
+  selectedCycle: EmployeePayrollCycle;
+  selectedPayroll?: PayrollRecord;
+  currentPayroll?: PayrollRecord;
+  attendanceCountInSelected: number;
+  nextSalaryDueDate: string;
+  endingSoonOrDue: boolean;
+  dueLabel: string;
+  dueTone: 'red' | 'amber' | 'emerald' | 'slate';
+}
+
+function round2(value: number): number {
+  return Math.round((Number.isFinite(value) ? value : 0) * 100) / 100;
+}
+
+function getUtcDayOfWeek(isoDate: string): number {
+  const parts = isoDate.slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return 0;
+  return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2])).getUTCDay();
+}
+
+/**
+ * Computes FIFO advance recovery plan for a specific employee and payroll period.
+ * Only advances dated on or before `payrollEndDate` with positive outstanding balance are eligible.
+ */
+export function computeAdvanceRecoveryPlan(params: {
+  employeeId: string;
+  payrollEndDate: string;
+  advances: SalaryAdvance[];
+  overrideTotalRecovery?: number;
+  maxRecoverableCap?: number;
+}): {
+  totalRecovery: number;
+  allocations: AdvanceRecoveryAllocation[];
+} {
+  const { employeeId, payrollEndDate, advances, overrideTotalRecovery, maxRecoverableCap } = params;
+
+  const eligible = advances
+    .filter(
+      (a) =>
+        a.employeeId === employeeId &&
+        a.status === 'active' &&
+        a.outstandingBalance > 0 &&
+        (!a.advanceDate || a.advanceDate <= payrollEndDate)
+    )
+    .sort((a, b) => (a.advanceDate || '').localeCompare(b.advanceDate || ''));
+
+  const allocations: AdvanceRecoveryAllocation[] = [];
+
+  if (overrideTotalRecovery !== undefined) {
+    let remainingToAllocate = Math.max(0, round2(overrideTotalRecovery));
+    for (const adv of eligible) {
+      if (remainingToAllocate <= 0) break;
+      const applied = round2(Math.min(remainingToAllocate, adv.outstandingBalance));
+      allocations.push({
+        advanceId: adv.id,
+        advanceDate: adv.advanceDate,
+        reason: adv.reason || 'Salary Advance',
+        scheduledRecovery: round2(
+          Math.min(adv.monthlyRecoveryAmount || adv.outstandingBalance, adv.outstandingBalance)
+        ),
+        appliedRecovery: applied,
+        remainingAfter: Math.max(0, round2(adv.outstandingBalance - applied)),
+      });
+      remainingToAllocate = round2(remainingToAllocate - applied);
+    }
+    return {
+      totalRecovery: Math.max(0, round2(overrideTotalRecovery)),
+      allocations,
+    };
+  }
+
+  let runningTotal = 0;
+  for (const adv of eligible) {
+    const scheduled = round2(
+      Math.min(adv.monthlyRecoveryAmount || adv.outstandingBalance, adv.outstandingBalance)
+    );
+    let applied = scheduled;
+    if (maxRecoverableCap !== undefined) {
+      const remainingHeadroom = Math.max(0, round2(maxRecoverableCap - runningTotal));
+      applied = round2(Math.min(scheduled, remainingHeadroom));
+    }
+    if (applied > 0) {
+      allocations.push({
+        advanceId: adv.id,
+        advanceDate: adv.advanceDate,
+        reason: adv.reason || 'Salary Advance',
+        scheduledRecovery: scheduled,
+        appliedRecovery: applied,
+        remainingAfter: Math.max(0, round2(adv.outstandingBalance - applied)),
+      });
+      runningTotal = round2(runningTotal + applied);
+    }
+  }
+
+  return {
+    totalRecovery: runningTotal,
+    allocations,
+  };
+}
+
+/**
+ * Core Payroll Calculation Engine:
+ * - Resolves individual joining-date-based payroll cycle boundaries `[payrollStartDate, payrollEndDate]`.
+ * - Links strictly attendance records and approved leaves inside that period.
+ * - Computes automated pro-rata earnings for present days, half days, paid leaves, weekly offs, holidays, and overtime.
+ * - Supports both salaried monthly-with-deductions, strict attendance pro-rata, and daily-wage pro-rata workers (e.g. Drivers/Labours).
+ * - Computes automated FIFO salary advance recovery allocations.
+ */
+export function calculatePayrollWithBreakdown(
+  input: PayrollCalculationInput
+): PayrollCalculationResult {
+  const {
+    employee,
+    attendanceRecords,
+    approvedLeaves,
+    activeAdvances,
+    settings,
+    allowances = 0,
+    bonus = 0,
+    otherDeductions = 0,
+    overrideAdvanceRecovery,
+    autoRecoverAdvances = false,
+    prorationMode = 'auto',
+    referenceDateISO = getTodayISO(),
+    adminEmails,
+  } = input;
+
+  let payrollStartDate = input.payrollStartDate || '';
+  let payrollEndDate = input.payrollEndDate || '';
+  let cycleNumber = input.cycleNumber || 1;
+
+  if (!payrollStartDate || !payrollEndDate) {
+    if (input.monthYYYYMM) {
+      const daysInM = getDaysInMonth(input.monthYYYYMM);
+      payrollStartDate = `${input.monthYYYYMM}-01`;
+      payrollEndDate = `${input.monthYYYYMM}-${String(daysInM).padStart(2, '0')}`;
+    } else {
+      const activeCycle = getCurrentEmployeePayrollCycle(
+        employee.joiningDate,
+        settings,
+        referenceDateISO
+      );
+      payrollStartDate = activeCycle.startDate;
+      payrollEndDate = activeCycle.endDate;
+      cycleNumber = activeCycle.cycleNumber;
+    }
+  }
+
+  const periodDates = getDateRangeISO(payrollStartDate, payrollEndDate);
+  const totalDaysInCycle = Math.max(1, periodDates.length);
+  const cycleEndMonth = payrollEndDate.slice(0, 7);
+
+  // 1. Filter attendance records strictly within [payrollStartDate, payrollEndDate]
+  const recordByDate = new Map<string, AttendanceRecord>();
+  for (const rec of attendanceRecords) {
+    if (
+      rec.employeeId === employee.id &&
+      rec.date >= payrollStartDate &&
+      rec.date <= payrollEndDate
+    ) {
+      recordByDate.set(rec.date, rec);
+    }
+  }
+
+  // 2. Filter approved leaves strictly overlapping [payrollStartDate, payrollEndDate]
+  const leaveByDate = new Map<string, LeaveRequest>();
+  for (const lv of approvedLeaves) {
+    if (lv.employeeId !== employee.id || lv.status !== 'approved') continue;
+    if (lv.endDate < payrollStartDate || lv.startDate > payrollEndDate) continue;
+    for (const d of getDateRangeISO(lv.startDate, lv.endDate)) {
+      if (d >= payrollStartDate && d <= payrollEndDate) {
+        leaveByDate.set(d, lv);
+      }
+    }
+  }
+
+  const holidaySet = new Set(settings.publicHolidays.map((h) => h.date));
+  const empWeeklyOffDayIndex = dayNameToIndex(employee.weeklyOff);
+
+  const medicalLeavePayMode: MedicalLeavePayMode = settings.medicalLeavePayMode || 'paid';
+  const medicalPayFactor =
+    medicalLeavePayMode === 'paid' ? 1 : medicalLeavePayMode === 'half_paid' ? 0.5 : 0;
+
+  // Collect all explicitly worked / paid-leave dates in this cycle so unmarked
+  // weekly offs & public holidays are ONLY auto-credited when earned (never for future/unworked weeks).
+  const markedPayableDates: string[] = [];
+  for (const dateISO of periodDates) {
+    const rec = recordByDate.get(dateISO);
+    if (rec) {
+      if (
+        rec.status === 'present' ||
+        rec.status === 'half_day' ||
+        rec.status === 'paid_leave' ||
+        (rec.status === 'medical_leave' && medicalPayFactor > 0)
+      ) {
+        markedPayableDates.push(dateISO);
+      }
+    } else if (leaveByDate.has(dateISO)) {
+      const lv = leaveByDate.get(dateISO)!;
+      if (lv.leaveType === 'sick') {
+        if (medicalPayFactor > 0) markedPayableDates.push(dateISO);
+      } else if (lv.leaveType !== 'unpaid') {
+        markedPayableDates.push(dateISO);
+      }
+    }
+  }
+
+  const isUnmarkedOffEarned = (dateISO: string): boolean => {
+    if (dateISO > referenceDateISO) return false;
+    let priorWorked = 0;
+    let nearbyWorked = 0;
+    for (const workedISO of markedPayableDates) {
+      const delta = diffDaysISO(workedISO, dateISO);
+      if (delta >= 1 && delta <= 6) priorWorked++;
+      if (Math.abs(delta) >= 1 && Math.abs(delta) <= 6) nearbyWorked++;
+    }
+    if (priorWorked >= 3) return true;
+    // Start-of-cycle boundary: if an off-day falls before a full 6-day week has elapsed in the cycle, check the surrounding week
+    if (diffDaysISO(payrollStartDate, dateISO) < 6 && nearbyWorked >= 3) return true;
+    return false;
+  };
+
+  let presentDays = 0;
+  let absentDays = 0;
+  let halfDays = 0;
+  let paidLeaveDays = 0;
+  let medicalLeaveDays = 0;
+  let unpaidLeaveDays = 0;
+  let weeklyOffDays = 0;
+  let holidayDays = 0;
+  let unmarkedWorkingDays = 0;
+  let scheduledWeeklyOffCount = 0;
+  let overtimeHours = 0;
+
+  for (const dateISO of periodDates) {
+    const dow = getUtcDayOfWeek(dateISO);
+    const isScheduledWeeklyOff =
+      settings.weeklyOffDays.includes(dow) || dow === empWeeklyOffDayIndex;
+    if (isScheduledWeeklyOff) {
+      scheduledWeeklyOffCount++;
+    }
+
+    const rec = recordByDate.get(dateISO);
+
+    if (rec) {
+      overtimeHours += rec.overtimeHours || 0;
+      switch (rec.status) {
+        case 'present':
+          presentDays++;
+          break;
+        case 'half_day':
+          halfDays++;
+          break;
+        case 'paid_leave':
+          paidLeaveDays++;
+          break;
+        case 'medical_leave':
+          medicalLeaveDays++;
+          break;
+        case 'unpaid_leave':
+          unpaidLeaveDays++;
+          break;
+        case 'weekly_off':
+          weeklyOffDays++;
+          break;
+        case 'holiday':
+          holidayDays++;
+          break;
+        case 'absent':
+          absentDays++;
+          break;
+      }
+    } else if (leaveByDate.has(dateISO)) {
+      const lv = leaveByDate.get(dateISO)!;
+      if (lv.leaveType === 'unpaid') {
+        unpaidLeaveDays++;
+      } else if (lv.leaveType === 'sick') {
+        medicalLeaveDays++;
+      } else {
+        paidLeaveDays++;
+      }
+    } else if (holidaySet.has(dateISO)) {
+      if (isUnmarkedOffEarned(dateISO)) {
+        holidayDays++;
+      } else {
+        unmarkedWorkingDays++;
+      }
+    } else if (isScheduledWeeklyOff) {
+      if (isUnmarkedOffEarned(dateISO)) {
+        weeklyOffDays++;
+      } else {
+        unmarkedWorkingDays++;
+      }
+    } else {
+      unmarkedWorkingDays++;
+    }
+  }
+
+  overtimeHours = round2(overtimeHours);
+
+  // 3. Determine basis days denominator and daily / hourly rates
+  let basisDays = totalDaysInCycle;
+  if (settings.salaryCalculationMethod === 'fixed_30') {
+    basisDays = 30;
+  } else if (settings.salaryCalculationMethod === 'working_days') {
+    basisDays = Math.max(1, totalDaysInCycle - scheduledWeeklyOffCount);
+  }
+
+  const isDailyWageWorker = Boolean(employee.dailyWage && employee.dailyWage > 0);
+  const prorationBasis: AppliedProrationBasis =
+    prorationMode === 'monthly_with_deductions'
+      ? 'monthly_with_deductions'
+      : isDailyWageWorker && prorationMode === 'auto'
+      ? 'daily_wage_prorata'
+      : 'strict_attendance_prorata';
+
+  const dailyRate = isDailyWageWorker
+    ? employee.dailyWage
+    : employee.monthlySalary / basisDays;
+
+  const hourlyOvertimeRate =
+    employee.overtimeRatePerHour && employee.overtimeRatePerHour > 0
+      ? employee.overtimeRatePerHour
+      : (dailyRate / (employee.workingHours || 8)) * (settings.overtimeMultiplier || 1.5);
+
+  // 4. Compute Attendance-Driven Pro-Rata Pay Breakdown
+  const weeklyOffCountsAsPayable = settings.salaryCalculationMethod !== 'working_days';
+  const medicalPayableUnits = medicalLeaveDays * medicalPayFactor;
+  const medicalDeductibleUnits = medicalLeaveDays * (1 - medicalPayFactor);
+  const rawPayableDays = isDailyWageWorker
+    ? presentDays + halfDays * 0.5 + paidLeaveDays + medicalPayableUnits + holidayDays
+    : presentDays +
+      halfDays * 0.5 +
+      paidLeaveDays +
+      medicalPayableUnits +
+      holidayDays +
+      (weeklyOffCountsAsPayable ? weeklyOffDays : 0);
+
+  const payableWorkingDays = Math.max(0, Math.round(rawPayableDays * 10) / 10);
+
+  const presentDaysPay = round2(presentDays * dailyRate);
+  const halfDaysPay = round2(halfDays * 0.5 * dailyRate);
+  const paidLeavePay = round2(paidLeaveDays * dailyRate);
+  const medicalLeavePay = round2(medicalPayableUnits * dailyRate);
+  const medicalLeaveDeduction = round2(medicalDeductibleUnits * dailyRate);
+  const weeklyOffAndHolidayPay = round2(
+    (holidayDays + (!isDailyWageWorker && weeklyOffCountsAsPayable ? weeklyOffDays : 0)) * dailyRate
+  );
+
+  const absentDeduction = round2(absentDays * dailyRate);
+  const unpaidLeaveDeductionPart = round2(unpaidLeaveDays * dailyRate);
+  const halfDayDeduction = round2(halfDays * 0.5 * dailyRate);
+
+  const explicitDeductibleUnits =
+    absentDays + unpaidLeaveDays + halfDays * 0.5 + medicalDeductibleUnits;
+  let basicPay = round2(employee.monthlySalary);
+  let unpaidLeaveDeduction = 0;
+  let unmarkedDeduction = 0;
+  let totalUnpaidUnits = explicitDeductibleUnits;
+  let earnedBasicPay = 0;
+
+  if (prorationBasis === 'daily_wage_prorata') {
+    // Daily-wage staff: earned basic is strictly pro-rata by payable days worked
+    basicPay = round2(payableWorkingDays * dailyRate);
+    unpaidLeaveDeduction = 0;
+    earnedBasicPay = basicPay;
+  } else if (prorationBasis === 'strict_attendance_prorata') {
+    // Attendance-driven pro-rata salaried mode (DEFAULT):
+    // Keep salary math dead-simple and transparent (passbook style):
+    // Earned Basic = Payable Days × Daily Rate (never inflate Gross with absent days just to deduct them again).
+    const accountedUnits = payableWorkingDays + explicitDeductibleUnits;
+    const fullCycleCompleted =
+      unmarkedWorkingDays === 0 &&
+      payrollEndDate <= referenceDateISO &&
+      accountedUnits >= Math.min(totalDaysInCycle, basisDays);
+
+    if (payableWorkingDays <= 0) {
+      basicPay = 0;
+      unpaidLeaveDeduction = 0;
+      earnedBasicPay = 0;
+      totalUnpaidUnits = Math.max(0, round2(basisDays));
+      unmarkedDeduction = round2(
+        Math.max(0, basisDays - explicitDeductibleUnits) * dailyRate
+      );
+    } else if (fullCycleCompleted && explicitDeductibleUnits === 0) {
+      basicPay = round2(employee.monthlySalary);
+      unpaidLeaveDeduction = 0;
+      earnedBasicPay = basicPay;
+      totalUnpaidUnits = 0;
+      unmarkedDeduction = 0;
+    } else {
+      basicPay = Math.min(
+        round2(employee.monthlySalary),
+        round2(payableWorkingDays * dailyRate)
+      );
+      unpaidLeaveDeduction = 0;
+      earnedBasicPay = basicPay;
+      const remainingUnpaid = Math.max(0, round2(basisDays - payableWorkingDays));
+      totalUnpaidUnits = remainingUnpaid;
+      unmarkedDeduction = round2(
+        Math.max(0, remainingUnpaid - explicitDeductibleUnits) * dailyRate
+      );
+    }
+  } else {
+    // Legacy explicit monthly-with-deductions mode (only when explicitly requested)
+    basicPay = round2(employee.monthlySalary);
+    unpaidLeaveDeduction = Math.min(basicPay, round2(explicitDeductibleUnits * dailyRate));
+    earnedBasicPay = Math.max(0, round2(basicPay - unpaidLeaveDeduction));
+  }
+
+  const overtimePay = settings.overtimeEnabled ? round2(overtimeHours * hourlyOvertimeRate) : 0;
+  const cleanAllowances = Math.max(0, round2(allowances));
+  const cleanBonus = Math.max(0, round2(bonus));
+  const cleanOtherDeductions = Math.max(0, round2(otherDeductions));
+
+  const grossEarnings = round2(basicPay + overtimePay + cleanBonus + cleanAllowances);
+
+  // 5. Salary Advance Recovery is strictly manual-only by default (never auto-deducted unless explicitly opted-in)
+  const availableBeforeAdvances = Math.max(
+    0,
+    round2(grossEarnings - unpaidLeaveDeduction - cleanOtherDeductions)
+  );
+  const advancePlan =
+    overrideAdvanceRecovery !== undefined || autoRecoverAdvances
+      ? computeAdvanceRecoveryPlan({
+          employeeId: employee.id,
+          payrollEndDate,
+          advances: activeAdvances,
+          overrideTotalRecovery: overrideAdvanceRecovery,
+          maxRecoverableCap:
+            overrideAdvanceRecovery === undefined ? availableBeforeAdvances : undefined,
+        })
+      : { totalRecovery: 0, allocations: [] };
+
+  const advanceRecovery = advancePlan.totalRecovery;
+  const totalDeductions = round2(unpaidLeaveDeduction + advanceRecovery + cleanOtherDeductions);
+  // Keep true signed balance: positive = To Pay Employee, negative = Extra Given (To Recover), 0 = Settled
+  const netSalary = round2(grossEarnings - totalDeductions);
+
+  const proRataFactor =
+    prorationBasis === 'monthly_with_deductions'
+      ? Math.max(0, round2(earnedBasicPay / Math.max(1, basicPay)))
+      : Math.max(0, round2(payableWorkingDays / Math.max(1, basisDays)));
+
+  const record: PayrollRecord = {
+    id: `${employee.id}_${payrollStartDate}_${payrollEndDate}`,
+    employeeId: employee.id,
+    employeeName: employee.fullName,
+    employeeUid: employee.employeeUid || '',
+    designation: employee.designation,
+    department: employee.department,
+    joiningDate: employee.joiningDate || payrollStartDate,
+    payrollStartDate,
+    payrollEndDate,
+    cycleNumber,
+    month: cycleEndMonth,
+    monthlyBasicSalary: basicPay,
+    totalDaysInMonth: totalDaysInCycle,
+    payableWorkingDays,
+    presentDays,
+    absentDays,
+    halfDays,
+    paidLeaveDays,
+    medicalLeaveDays,
+    unpaidLeaveDays,
+    weeklyOffDays,
+    holidayDays,
+    overtimeHours,
+    overtimePay,
+    allowances: cleanAllowances,
+    bonus: cleanBonus,
+    grossEarnings,
+    unpaidLeaveDeduction,
+    advanceRecovery,
+    otherDeductions: cleanOtherDeductions,
+    totalDeductions,
+    netSalary,
+    status: 'draft',
+    paymentDate: '',
+    paymentMethod: '',
+    transactionRef: '',
+    approvedBy: '',
+    notes: '',
+    adminEmails: adminEmails.slice(0, 10),
+    clientUpdatedAt: Date.now(),
+  };
+
+  const breakdown: PayrollProRataBreakdown = {
+    prorationBasis,
+    basisDays,
+    totalDaysInCycle,
+    unmarkedWorkingDays,
+    dailyRate: round2(dailyRate),
+    hourlyOvertimeRate: round2(hourlyOvertimeRate),
+    proRataFactor,
+    presentDaysPay,
+    halfDaysPay,
+    paidLeavePay,
+    medicalLeaveDays,
+    medicalLeavePay,
+    medicalLeaveDeduction,
+    medicalLeavePayMode,
+    weeklyOffAndHolidayPay,
+    earnedBasicPay,
+    absentDeduction,
+    unpaidLeaveDeductionPart,
+    halfDayDeduction,
+    unmarkedDeduction,
+    totalUnpaidUnits: round2(totalUnpaidUnits),
+    advanceAllocations: advancePlan.allocations,
+  };
+
+  return { record, breakdown };
+}
+
+/**
+ * Validates against duplicate and overlapping payroll periods and generates a new PayrollRecord.
+ */
+export function generateEmployeePayrollStatement(params: {
+  employee: Employee;
+  cycle: EmployeePayrollCycle;
+  existingPayrolls: PayrollRecord[];
+  attendanceRecords: AttendanceRecord[];
+  approvedLeaves: LeaveRequest[];
+  activeAdvances: SalaryAdvance[];
+  settings: BusinessSettings;
+  prorationMode?: ProrationMode;
+  adminEmails: string[];
+}): PayrollGenerationOutcome {
+  const { employee, cycle, existingPayrolls } = params;
+  const exactId = `${employee.id}_${cycle.startDate}_${cycle.endDate}`;
+
+  const duplicate = existingPayrolls.find((p) => p.id === exactId);
+  if (duplicate) {
+    return {
+      ok: false,
+      code: 'DUPLICATE',
+      message: `Duplicate prevented: Payroll for ${employee.fullName} (${cycle.shortLabel}) is already generated.`,
+      conflictingPayroll: duplicate,
+    };
+  }
+
+  const overlap = hasOverlappingPayrollPeriod(
+    employee.id,
+    cycle.startDate,
+    cycle.endDate,
+    existingPayrolls
+  );
+  if (overlap) {
+    return {
+      ok: false,
+      code: 'OVERLAP',
+      message: `Overlap blocked: ${cycle.shortLabel} overlaps existing statement ${getPayrollPeriodLabel(overlap)} for ${employee.fullName}.`,
+      conflictingPayroll: overlap,
+    };
+  }
+
+  const { record, breakdown } = calculatePayrollWithBreakdown({
+    employee,
+    payrollStartDate: cycle.startDate,
+    payrollEndDate: cycle.endDate,
+    cycleNumber: cycle.cycleNumber,
+    attendanceRecords: params.attendanceRecords,
+    approvedLeaves: params.approvedLeaves,
+    activeAdvances: params.activeAdvances,
+    settings: params.settings,
+    prorationMode: params.prorationMode,
+    adminEmails: params.adminEmails,
+  });
+
+  return { ok: true, record, breakdown };
+}
+
+/**
+ * Recalculates an unpaid draft/approved payroll record while preserving manual adjustments & notes.
+ */
+export function recalculatePayrollStatement(params: {
+  existingRecord: PayrollRecord;
+  employee: Employee;
+  attendanceRecords: AttendanceRecord[];
+  approvedLeaves: LeaveRequest[];
+  activeAdvances: SalaryAdvance[];
+  settings: BusinessSettings;
+  prorationMode?: ProrationMode;
+  referenceDateISO?: string;
+  preserveAdvanceOverride?: boolean;
+  adminEmails: string[];
+}): PayrollCalculationResult {
+  const { existingRecord, employee, preserveAdvanceOverride = true } = params;
+  const result = calculatePayrollWithBreakdown({
+    employee,
+    payrollStartDate: existingRecord.payrollStartDate,
+    payrollEndDate: existingRecord.payrollEndDate,
+    cycleNumber: existingRecord.cycleNumber,
+    monthYYYYMM: existingRecord.month,
+    attendanceRecords: params.attendanceRecords,
+    approvedLeaves: params.approvedLeaves,
+    activeAdvances: params.activeAdvances,
+    settings: params.settings,
+    allowances: existingRecord.allowances,
+    bonus: existingRecord.bonus,
+    otherDeductions: existingRecord.otherDeductions,
+    overrideAdvanceRecovery: preserveAdvanceOverride ? existingRecord.advanceRecovery : 0,
+    prorationMode: params.prorationMode,
+    referenceDateISO: params.referenceDateISO,
+    adminEmails: params.adminEmails,
+  });
+
+  result.record.id = existingRecord.id;
+  result.record.notes = existingRecord.notes;
+  return result;
+}
+
+/**
+ * Recomputes gross earnings, total deductions, and net salary after manual adjustments.
+ */
+export function applyPayrollManualAdjustments(
+  record: PayrollRecord,
+  adjustments: {
+    allowances: number;
+    bonus: number;
+    advanceRecovery: number;
+    otherDeductions: number;
+    notes?: string;
+  }
+): PayrollRecord {
+  const allowances = Math.max(0, round2(adjustments.allowances));
+  const bonus = Math.max(0, round2(adjustments.bonus));
+  const advanceRecovery = Math.max(0, round2(adjustments.advanceRecovery));
+  const otherDeductions = Math.max(0, round2(adjustments.otherDeductions));
+
+  const grossEarnings = round2(record.monthlyBasicSalary + record.overtimePay + bonus + allowances);
+  const totalDeductions = round2(record.unpaidLeaveDeduction + advanceRecovery + otherDeductions);
+  // Keep true signed balance: positive = To Pay Employee, negative = Extra Given (To Recover), 0 = Settled
+  const netSalary = round2(grossEarnings - totalDeductions);
+
+  return {
+    ...record,
+    allowances,
+    bonus,
+    advanceRecovery,
+    otherDeductions,
+    grossEarnings,
+    totalDeductions,
+    netSalary,
+    notes: adjustments.notes !== undefined ? adjustments.notes : record.notes,
+    clientUpdatedAt: Date.now(),
+  };
+}
+
+/**
+ * Builds the exact FIFO updated SalaryAdvance documents to persist when a payroll is disbursed (PAID).
+ */
+export function buildAdvanceSettlementUpdates(
+  payroll: PayrollRecord,
+  advances: SalaryAdvance[]
+): SalaryAdvance[] {
+  if (payroll.advanceRecovery <= 0) return [];
+
+  let remainingToRecover = round2(payroll.advanceRecovery);
+  const empActiveAdvances = advances
+    .filter(
+      (a) =>
+        a.employeeId === payroll.employeeId &&
+        a.status === 'active' &&
+        a.outstandingBalance > 0
+    )
+    .sort((a, b) => (a.advanceDate || '').localeCompare(b.advanceDate || ''));
+
+  const updates: SalaryAdvance[] = [];
+  const now = Date.now();
+
+  for (const adv of empActiveAdvances) {
+    if (remainingToRecover <= 0) break;
+    const deduct = round2(Math.min(remainingToRecover, adv.outstandingBalance));
+    const newRecovered = round2(adv.recoveredAmount + deduct);
+    const newOutstanding = Math.max(0, round2(adv.outstandingBalance - deduct));
+
+    updates.push({
+      ...adv,
+      recoveredAmount: newRecovered,
+      outstandingBalance: newOutstanding,
+      status: newOutstanding <= 0 ? 'settled' : 'active',
+      clientUpdatedAt: now,
+    });
+
+    remainingToRecover = round2(remainingToRecover - deduct);
+  }
+
+  return updates;
+}
+
+/**
+ * Computes individual joining-date cycle schedules and next salary due dates for every active employee.
+ */
+export function buildEmployeeCycleSchedules(params: {
+  employees: Employee[];
+  attendance: AttendanceRecord[];
+  payrolls: PayrollRecord[];
+  settings: BusinessSettings;
+  selectedCycleByEmp?: Record<string, number>;
+  referenceDateISO?: string;
+}): EmployeeCycleSchedule[] {
+  const {
+    employees,
+    attendance,
+    payrolls,
+    settings,
+    selectedCycleByEmp = {},
+    referenceDateISO = getTodayISO(),
+  } = params;
+
+  return employees
+    .filter((e) => e.status === 'active')
+    .map((emp) => {
+      const cycles = getEmployeePayrollCycles(emp.joiningDate, settings, referenceDateISO, {
+        includeUpcoming: 1,
+      });
+      const currentCycle =
+        cycles.find((c) => c.isCurrent) ||
+        getCurrentEmployeePayrollCycle(emp.joiningDate, settings, referenceDateISO);
+
+      const chosenCycleNum = selectedCycleByEmp[emp.id] ?? currentCycle.cycleNumber;
+      const selectedCycle =
+        cycles.find((c) => c.cycleNumber === chosenCycleNum) || currentCycle;
+
+      const empPayrolls = payrolls.filter((p) => p.employeeId === emp.id);
+      const findForCycle = (c: EmployeePayrollCycle) =>
+        empPayrolls.find(
+          (p) =>
+            (p.payrollStartDate === c.startDate && p.payrollEndDate === c.endDate) ||
+            p.id === `${emp.id}_${c.startDate}_${c.endDate}`
+        );
+
+      const selectedPayroll = findForCycle(selectedCycle);
+      const currentPayroll = findForCycle(currentCycle);
+
+      const unpaidEndedCycle = cycles.find((c) => {
+        if (!c.isEnded) return false;
+        const p = findForCycle(c);
+        return !p || p.status !== 'paid';
+      });
+
+      const nextCycleAfterCurrent = cycles.find(
+        (c) => c.cycleNumber === currentCycle.cycleNumber + 1
+      );
+
+      let nextSalaryDueDate = currentCycle.dueDate;
+      if (unpaidEndedCycle) {
+        nextSalaryDueDate = unpaidEndedCycle.dueDate;
+      } else if (currentPayroll?.status === 'paid' && nextCycleAfterCurrent) {
+        nextSalaryDueDate = nextCycleAfterCurrent.dueDate;
+      }
+
+      const attendanceCountInSelected = attendance.filter(
+        (a) =>
+          a.employeeId === emp.id &&
+          a.date >= selectedCycle.startDate &&
+          a.date <= selectedCycle.endDate
+      ).length;
+
+      let endingSoonOrDue = false;
+      let dueLabel = `${currentCycle.daysRemaining}d left in cycle`;
+      let dueTone: EmployeeCycleSchedule['dueTone'] = 'slate';
+
+      if (unpaidEndedCycle) {
+        endingSoonOrDue = true;
+        dueLabel = `Cycle #${unpaidEndedCycle.cycleNumber} ended — Due ${formatShortDate(unpaidEndedCycle.dueDate)}`;
+        dueTone = 'red';
+      } else if (currentPayroll?.status === 'paid') {
+        dueLabel = 'Current cycle paid';
+        dueTone = 'emerald';
+      } else if (currentCycle.daysRemaining === 0) {
+        endingSoonOrDue = true;
+        dueLabel = 'Cycle ends today';
+        dueTone = 'red';
+      } else if (currentCycle.isEndingSoon) {
+        endingSoonOrDue = true;
+        dueLabel = `Ends in ${currentCycle.daysRemaining}d`;
+        dueTone = 'amber';
+      } else if (currentCycle.daysRemaining < 0) {
+        endingSoonOrDue = true;
+        dueLabel = `Ended ${Math.abs(currentCycle.daysRemaining)}d ago`;
+        dueTone = 'red';
+      }
+
+      return {
+        employee: emp,
+        cycles,
+        currentCycle,
+        selectedCycle,
+        selectedPayroll,
+        currentPayroll,
+        attendanceCountInSelected,
+        nextSalaryDueDate,
+        endingSoonOrDue,
+        dueLabel,
+        dueTone,
+      };
+    });
+}
+
+export function calculateEmployeePayroll(input: PayrollCalculationInput): PayrollRecord {
+  return calculatePayrollWithBreakdown(input).record;
+}
+
+export const payrollService = {
+  getCycleByNumber: getEmployeePayrollCycleByNumber,
+  getCyclesForEmployee: getEmployeePayrollCycles,
+  getCurrentCycleForEmployee: getCurrentEmployeePayrollCycle,
+  hasOverlappingPayrollPeriod,
+  computeAdvanceRecoveryPlan,
+  calculatePayrollWithBreakdown,
+  calculateEmployeePayroll,
+  generateEmployeePayrollStatement,
+  recalculatePayrollStatement,
+  applyPayrollManualAdjustments,
+  buildAdvanceSettlementUpdates,
+  buildEmployeeCycleSchedules,
+};
