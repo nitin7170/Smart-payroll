@@ -622,11 +622,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           safeStorageGet(PRORATA_DRAFT_RECALC_KEY) !== '1' &&
           (profile.role === 'SUPER_ADMIN' || profile.role === 'ACCOUNTS_ADMIN')
         ) {
-          const [drafts, emps, atts, lvs, cfgDoc] = await Promise.all([
+          const [drafts, emps, atts, lvs, advs, cfgDoc] = await Promise.all([
             localDb.payrolls.where('status').equals('draft').toArray(),
             localDb.employees.toArray(),
             localDb.attendance.toArray(),
             localDb.leaves.toArray(),
+            localDb.advances.toArray(),
             localDb.settings.get('business_config'),
           ]);
           const activeCfg = cfgDoc || getDefaultBusinessSettings();
@@ -643,7 +644,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               employee: emp,
               attendanceRecords: atts,
               approvedLeaves: lvs,
-              activeAdvances: [],
+              activeAdvances: advs,
               settings: activeCfg,
               preserveAdvanceOverride: false,
               adminEmails: draft.adminEmails?.length ? draft.adminEmails : adminList,
@@ -741,12 +742,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ) => {
       if (role !== 'SUPER_ADMIN' && role !== 'ACCOUNTS_ADMIN') return 0;
 
-      const [allDrafts, allEmployees, allAttendance, allLeaves, cfg] =
+      const [allDrafts, allEmployees, allAttendance, allLeaves, allAdvances, cfg] =
         await Promise.all([
           localDb.payrolls.where('status').equals('draft').toArray(),
           localDb.employees.toArray(),
           localDb.attendance.toArray(),
           localDb.leaves.toArray(),
+          localDb.advances.toArray(),
           localDb.settings.get('business_config'),
         ]);
 
@@ -779,7 +781,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           employee: emp,
           attendanceRecords: allAttendance,
           approvedLeaves: allLeaves,
-          activeAdvances: [],
+          activeAdvances: allAdvances,
           settings: activeSettings,
           preserveAdvanceOverride: false,
           adminEmails: adminList,
@@ -1245,11 +1247,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         next.id,
         `${isNew ? 'Issued' : 'Updated'} salary advance of INR ${next.amount} for ${next.employeeName}`
       );
+      await refreshDraftPayrollsForEmployees([next.employeeId]);
       await refreshFromLocal();
       notify(isNew ? 'Salary advance recorded.' : 'Salary advance updated.');
       if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
     },
-    [getAdminEmailsList, isOnline, logAction, notify, refreshFromLocal]
+    [getAdminEmailsList, isOnline, logAction, notify, refreshDraftPayrollsForEmployees, refreshFromLocal]
   );
 
   const saveAdminInvite = useCallback(

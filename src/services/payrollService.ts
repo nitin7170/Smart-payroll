@@ -6,6 +6,7 @@ import type {
   MedicalLeavePayMode,
   PayrollRecord,
   SalaryAdvance,
+  SalaryPayment,
 } from '../types/models';
 import {
   dayNameToIndex,
@@ -17,10 +18,12 @@ import {
   getEmployeePayrollCycleByNumber,
   getEmployeePayrollCycles,
   getPayrollPeriodLabel,
+  getSelectableEmployeePayrollCycles,
   getTodayISO,
   hasOverlappingPayrollPeriod,
   type EmployeePayrollCycle,
 } from '../utils/calculations';
+import { getPayrollPaymentSummary } from './paymentService';
 
 export type ProrationMode = 'auto' | 'monthly_with_deductions' | 'strict_attendance_prorata';
 
@@ -113,6 +116,26 @@ export interface EmployeeCycleSchedule {
   endingSoonOrDue: boolean;
   dueLabel: string;
   dueTone: 'red' | 'amber' | 'emerald' | 'slate';
+}
+
+export interface PreviousBalanceItem {
+  startDate: string;
+  endDate: string;
+  periodLabel: string;
+  netSalary: number;
+  paid: number;
+  /** Positive = unpaid/partial due from this prior period; Negative = extra paid / overpaid credit */
+  balance: number;
+  isGenerated: boolean;
+  payrollId?: string;
+}
+
+export interface EmployeePreviousBalance {
+  /** Sum of all prior period balances. Positive = Previous Due (+), Negative = Extra Paid Credit (−) */
+  totalBalance: number;
+  unpaidDueTotal: number;
+  extraPaidTotal: number;
+  items: PreviousBalanceItem[];
 }
 
 function round2(value: number): number {
@@ -226,7 +249,7 @@ export function calculatePayrollWithBreakdown(
     bonus = 0,
     otherDeductions = 0,
     overrideAdvanceRecovery,
-    autoRecoverAdvances = false,
+    autoRecoverAdvances = true,
     prorationMode = 'auto',
     referenceDateISO = getTodayISO(),
     adminEmails,
@@ -522,11 +545,7 @@ export function calculatePayrollWithBreakdown(
 
   const grossEarnings = round2(basicPay + overtimePay + cleanBonus + cleanAllowances);
 
-  // 5. Salary Advance Recovery is strictly manual-only by default (never auto-deducted unless explicitly opted-in)
-  const availableBeforeAdvances = Math.max(
-    0,
-    round2(grossEarnings - unpaidLeaveDeduction - cleanOtherDeductions)
-  );
+  // 5. Salary Advance Recovery (FIFO across active advances dated on/before cycle end)
   const advancePlan =
     overrideAdvanceRecovery !== undefined || autoRecoverAdvances
       ? computeAdvanceRecoveryPlan({
@@ -534,8 +553,6 @@ export function calculatePayrollWithBreakdown(
           payrollEndDate,
           advances: activeAdvances,
           overrideTotalRecovery: overrideAdvanceRecovery,
-          maxRecoverableCap:
-            overrideAdvanceRecovery === undefined ? availableBeforeAdvances : undefined,
         })
       : { totalRecovery: 0, allocations: [] };
 
@@ -707,7 +724,8 @@ export function recalculatePayrollStatement(params: {
     allowances: existingRecord.allowances,
     bonus: existingRecord.bonus,
     otherDeductions: existingRecord.otherDeductions,
-    overrideAdvanceRecovery: preserveAdvanceOverride ? existingRecord.advanceRecovery : 0,
+    overrideAdvanceRecovery: preserveAdvanceOverride ? existingRecord.advanceRecovery : undefined,
+    autoRecoverAdvances: true,
     prorationMode: params.prorationMode,
     referenceDateISO: params.referenceDateISO,
     adminEmails: params.adminEmails,
@@ -907,6 +925,142 @@ export function buildEmployeeCycleSchedules(params: {
     });
 }
 
+/**
+ * Computes carry-forward balance from all pay periods strictly before `targetCycleStartDate`.
+ * - Positive balance (+): unpaid or partially paid salary still owed to employee from prior month(s).
+ * - Negative balance (-): extra paid / overpaid salary (or excess advance deduction) to be adjusted in current month.
+ * Includes both generated payroll statements and any ungenerated prior cycles that have recorded attendance.
+ */
+export function computeEmployeePreviousBalance(params: {
+  employee: Employee;
+  targetCycleStartDate: string;
+  payrolls: PayrollRecord[];
+  salaryPayments: SalaryPayment[];
+  attendanceRecords: AttendanceRecord[];
+  approvedLeaves: LeaveRequest[];
+  settings: BusinessSettings;
+  referenceDateISO?: string;
+}): EmployeePreviousBalance {
+  const {
+    employee,
+    targetCycleStartDate,
+    payrolls,
+    salaryPayments,
+    attendanceRecords,
+    approvedLeaves,
+    settings,
+    referenceDateISO = getTodayISO(),
+  } = params;
+
+  const empPayrolls = payrolls.filter((p) => p.employeeId === employee.id);
+  const empPayments = salaryPayments.filter((pm) => pm.employeeId === employee.id);
+  const empAttendance = attendanceRecords.filter((a) => a.employeeId === employee.id);
+
+  const items: PreviousBalanceItem[] = [];
+  const coveredPeriods = new Set<string>();
+
+  // 1. All saved payroll records strictly before targetCycleStartDate
+  const priorPayrolls = empPayrolls
+    .filter((p) => {
+      const end = p.payrollEndDate || `${p.month}-28`;
+      return end < targetCycleStartDate;
+    })
+    .sort((a, b) => (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month));
+
+  for (const p of priorPayrolls) {
+    const periodKey = `${p.payrollStartDate}_${p.payrollEndDate}`;
+    coveredPeriods.add(periodKey);
+    const pSum = getPayrollPaymentSummary(p, empPayments);
+    // True signed carry-forward: netSalary - totalPaid
+    // Positive => unpaid/partial due; Negative => extra paid / overpaid
+    const balance = round2(p.netSalary - pSum.totalPaid);
+    if (Math.abs(balance) >= 0.5) {
+      items.push({
+        startDate: p.payrollStartDate,
+        endDate: p.payrollEndDate,
+        periodLabel: getPayrollPeriodLabel(p),
+        netSalary: p.netSalary,
+        paid: pSum.totalPaid,
+        balance,
+        isGenerated: true,
+        payrollId: p.id,
+      });
+    }
+  }
+
+  // 2. Ungenerated prior cycles that actually have recorded attendance (so unpaid prior attendance isn't invisible)
+  const selectableCycles = getSelectableEmployeePayrollCycles(
+    employee.joiningDate,
+    settings,
+    referenceDateISO,
+    12
+  );
+  for (const cycle of selectableCycles) {
+    if (cycle.endDate >= targetCycleStartDate) continue;
+    const periodKey = `${cycle.startDate}_${cycle.endDate}`;
+    if (coveredPeriods.has(periodKey)) continue;
+
+    // Skip if any saved payroll overlaps this period
+    const overlapsExisting = priorPayrolls.some(
+      (p) =>
+        p.payrollStartDate &&
+        p.payrollEndDate &&
+        cycle.startDate <= p.payrollEndDate &&
+        p.payrollStartDate <= cycle.endDate
+    );
+    if (overlapsExisting) continue;
+
+    const hasAttendanceInCycle = empAttendance.some(
+      (a) => a.date >= cycle.startDate && a.date <= cycle.endDate
+    );
+    if (!hasAttendanceInCycle) continue;
+
+    const live = calculatePayrollWithBreakdown({
+      employee,
+      payrollStartDate: cycle.startDate,
+      payrollEndDate: cycle.endDate,
+      cycleNumber: cycle.cycleNumber,
+      attendanceRecords: empAttendance,
+      approvedLeaves,
+      activeAdvances: [], // Avoid double-deducting active advances across ungenerated prior cycles
+      autoRecoverAdvances: false,
+      settings,
+      referenceDateISO,
+      adminEmails: [],
+    });
+
+    const balance = round2(live.record.netSalary);
+    if (Math.abs(balance) >= 0.5) {
+      items.push({
+        startDate: cycle.startDate,
+        endDate: cycle.endDate,
+        periodLabel: cycle.shortLabel,
+        netSalary: live.record.netSalary,
+        paid: 0,
+        balance,
+        isGenerated: false,
+      });
+    }
+  }
+
+  items.sort((a, b) => b.startDate.localeCompare(a.startDate));
+
+  const totalBalance = round2(items.reduce((sum, it) => sum + it.balance, 0));
+  const unpaidDueTotal = round2(
+    items.filter((it) => it.balance > 0).reduce((sum, it) => sum + it.balance, 0)
+  );
+  const extraPaidTotal = round2(
+    items.filter((it) => it.balance < 0).reduce((sum, it) => sum + Math.abs(it.balance), 0)
+  );
+
+  return {
+    totalBalance,
+    unpaidDueTotal,
+    extraPaidTotal,
+    items,
+  };
+}
+
 export function calculateEmployeePayroll(input: PayrollCalculationInput): PayrollRecord {
   return calculatePayrollWithBreakdown(input).record;
 }
@@ -924,4 +1078,5 @@ export const payrollService = {
   applyPayrollManualAdjustments,
   buildAdvanceSettlementUpdates,
   buildEmployeeCycleSchedules,
+  computeEmployeePreviousBalance,
 };

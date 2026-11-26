@@ -272,6 +272,98 @@ export function getCurrentEmployeePayrollCycle(
   return cycles.find((c) => c.isCurrent) || cycles[cycles.length - 1];
 }
 
+/**
+ * Returns all selectable pay periods for an employee in chronological order (oldest -> current).
+ * Always includes all official cycles from joiningDate up to current cycle, AND ensures at least
+ * `minPreviousCycles` prior monthly periods (aligned to the employee's pay-period anchor day)
+ * are available so admins can review or generate previous months' attendance & payroll seamlessly.
+ */
+export function getSelectableEmployeePayrollCycles(
+  joiningDateISO: string,
+  settings: Pick<BusinessSettings, 'payrollCycleMode' | 'endOfMonthPolicy' | 'payrollCycleDay'>,
+  referenceDateISO: string = getTodayISO(),
+  minPreviousCycles = 12
+): EmployeePayrollCycle[] {
+  const officialCycles = getEmployeePayrollCycles(joiningDateISO, settings, referenceDateISO);
+  if (officialCycles.length === 0) return [];
+
+  const currentIdx = officialCycles.findIndex((c) => c.isCurrent);
+  const effectiveCurrentIdx = currentIdx >= 0 ? currentIdx : officialCycles.length - 1;
+  const existingPriorCount = effectiveCurrentIdx;
+
+  if (existingPriorCount >= minPreviousCycles) {
+    return officialCycles;
+  }
+
+  const neededExtra = minPreviousCycles - existingPriorCount;
+  const joinParts = parseISODateParts(joiningDateISO) || parseISODateParts(referenceDateISO)!;
+  const mode = settings.payrollCycleMode || 'joining_date';
+  const eomPolicy: EndOfMonthPolicy = settings.endOfMonthPolicy || 'clamp_to_month_end';
+
+  let anchorYear = joinParts.year;
+  let anchorMonth = joinParts.month;
+  let anchorDay = joinParts.day;
+
+  if (mode === 'fixed_day') {
+    const fixedDay = Math.min(28, Math.max(1, settings.payrollCycleDay || 1));
+    anchorDay = fixedDay;
+    if (joinParts.day < fixedDay) {
+      const prevTotal = anchorYear * 12 + (anchorMonth - 1) - 1;
+      anchorYear = Math.floor(prevTotal / 12);
+      anchorMonth = (prevTotal % 12) + 1;
+    }
+  }
+
+  const earlierCycles: EmployeePayrollCycle[] = [];
+  for (let offset = -neededExtra; offset <= -1; offset++) {
+    const startDate = computeCycleBoundaryStart(
+      anchorYear,
+      anchorMonth,
+      anchorDay,
+      offset,
+      eomPolicy
+    );
+    const nextStartDate = computeCycleBoundaryStart(
+      anchorYear,
+      anchorMonth,
+      anchorDay,
+      offset + 1,
+      eomPolicy
+    );
+    const endDate = addDaysISO(nextStartDate, -1);
+    const totalDays = countDaysInclusive(startDate, endDate);
+    const daysRemaining = diffDaysISO(referenceDateISO, endDate);
+    const isCurrent = referenceDateISO >= startDate && referenceDateISO <= endDate;
+    const isEnded = referenceDateISO > endDate;
+    const isEndingSoon = daysRemaining >= 0 && daysRemaining <= 5;
+
+    earlierCycles.push({
+      cycleNumber: 1,
+      startDate,
+      endDate,
+      totalDays,
+      dueDate: nextStartDate,
+      month: endDate.slice(0, 7),
+      label: `${formatDateDDMMYYYY(startDate)} to ${formatDateDDMMYYYY(endDate)}`,
+      shortLabel: `${formatShortDate(startDate)} – ${formatShortDate(endDate)}`,
+      daysRemaining,
+      isCurrent,
+      isEnded,
+      isEndingSoon,
+    });
+  }
+
+  const seen = new Set<string>();
+  const merged: EmployeePayrollCycle[] = [];
+  for (const cycle of [...earlierCycles, ...officialCycles]) {
+    const key = `${cycle.startDate}_${cycle.endDate}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(cycle);
+  }
+  return merged;
+}
+
 export function hasOverlappingPayrollPeriod(
   employeeId: string,
   startDate: string,

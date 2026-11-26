@@ -14,6 +14,7 @@ export interface PayrollPaymentSummary {
   approvedAmount: number;
   totalPaid: number;
   remainingBalance: number;
+  extraPaidAmount: number;
   activePayments: SalaryPayment[];
   reversedPayments: SalaryPayment[];
   allPayments: SalaryPayment[];
@@ -178,6 +179,7 @@ export function getPayrollPaymentSummary(
   }
 
   const remainingBalance = Math.max(0, round2(approvedAmount - totalPaid));
+  const extraPaidAmount = Math.max(0, round2(totalPaid - payroll.netSalary));
   const isFullyPaid =
     payroll.status === 'paid' || (approvedAmount > 0 && totalPaid >= approvedAmount);
   const isPartiallyPaid = totalPaid > 0 && remainingBalance > 0;
@@ -195,6 +197,7 @@ export function getPayrollPaymentSummary(
     approvedAmount,
     totalPaid,
     remainingBalance,
+    extraPaidAmount,
     activePayments,
     reversedPayments,
     allPayments: matching,
@@ -286,14 +289,7 @@ export function validateAndBuildSalaryPayment(
         message: 'Payment amount must be greater than ₹0.',
       };
     }
-    if (cleanAmount > round2(summary.remainingBalance + 0.005)) {
-      return {
-        ok: false,
-        code: 'OVERPAYMENT',
-        message: `Payment amount (₹${cleanAmount.toLocaleString('en-IN')}) exceeds remaining unpaid balance (₹${summary.remainingBalance.toLocaleString('en-IN')}).`,
-      };
-    }
-  } else if (cleanAmount < 0) {
+  } else if (!Number.isFinite(cleanAmount) || cleanAmount < 0) {
     return {
       ok: false,
       code: 'INVALID_AMOUNT',
@@ -384,8 +380,9 @@ export function validateAndBuildSalaryPayment(
     clientUpdatedAt: nowMs,
   };
 
-  // Advance recovery has been removed per admin preference
-  const shouldSettleAdvances = false;
+  // Settle recovered salary advances in FIFO order once this payroll cycle becomes fully paid
+  const shouldSettleAdvances =
+    becomesFullyPaid && payroll.advanceRecovery > 0 && payroll.status !== 'paid';
 
   return {
     ok: true,

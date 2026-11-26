@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   Banknote,
@@ -90,8 +91,13 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
     0,
     Math.round((summary.remainingBalance - parsedAmount) * 100) / 100
   );
+  const extraPaidThisTime = Math.max(
+    0,
+    Math.round((parsedAmount - summary.remainingBalance) * 100) / 100
+  );
   const isPartialInstallment =
     summary.approvedAmount > 0 && parsedAmount > 0 && remainingAfterThis > 0.005;
+  const isExtraOverpayment = extraPaidThisTime > 0.005;
 
   const handleProceedToConfirm = (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,13 +113,7 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
         setFormError('Payment amount must be greater than ₹0.');
         return;
       }
-      if (parsedAmount > summary.remainingBalance + 0.005) {
-        setFormError(
-          `Amount cannot exceed remaining unpaid salary of ${formatINR(summary.remainingBalance)}.`
-        );
-        return;
-      }
-    } else if (parsedAmount < 0) {
+    } else if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
       setFormError('Payment amount cannot be negative.');
       return;
     }
@@ -163,15 +163,15 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
     }
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[60] bg-slate-950/65 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-2 pb-24 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-[110] bg-slate-950/65 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-2 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-4 overflow-y-auto"
       onClick={() => {
         if (!submitting) onClose();
       }}
     >
       <div
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl w-full max-w-lg max-h-[88vh] flex flex-col overflow-hidden shadow-2xl"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Modal Header */}
@@ -307,24 +307,26 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
                   type="number"
                   required
                   min={summary.approvedAmount > 0 ? 0.01 : 0}
-                  max={summary.approvedAmount > 0 ? summary.remainingBalance : undefined}
                   step="any"
                   value={amountInput}
                   onChange={(e) => setAmountInput(e.target.value)}
                   className="w-full pl-8 pr-4 py-2.5 text-base font-display font-extrabold tabular-nums border border-slate-200 dark:border-slate-700 rounded-2xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:border-[#0062E6] outline-none"
                 />
               </div>
-              <div className="mt-1 flex items-center justify-between text-[11px]">
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px]">
                 {isPartialInstallment ? (
                   <span className="font-bold text-amber-700 dark:text-amber-300">
-                    Partial Payment — Balance after payment: {formatINR(remainingAfterThis)}
+                    Partial Payment — Remaining {formatINR(remainingAfterThis)} carries to next month
+                  </span>
+                ) : isExtraOverpayment ? (
+                  <span className="font-bold text-rose-700 dark:text-rose-300">
+                    Extra Paid ({formatINR(extraPaidThisTime)}) — carries forward as −{formatINR(extraPaidThisTime)} credit in next month
                   </span>
                 ) : (
                   <span className="font-semibold text-emerald-700 dark:text-emerald-300">
                     Full Payment — Payroll will be marked PAID
                   </span>
                 )}
-                <span className="text-slate-400">Approved salary stays locked</span>
               </div>
             </div>
 
@@ -645,6 +647,7 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

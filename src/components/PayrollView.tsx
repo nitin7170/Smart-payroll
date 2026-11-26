@@ -52,6 +52,7 @@ import {
   applyPayrollManualAdjustments,
   buildEmployeeCycleSchedules,
   calculatePayrollWithBreakdown,
+  computeEmployeePreviousBalance,
   generateEmployeePayrollStatement,
   recalculatePayrollStatement,
 } from '../services/payrollService';
@@ -212,8 +213,10 @@ export const PayrollView: React.FC = () => {
 
   // Detail screen UI states
   const [breakdownExpanded, setBreakdownExpanded] = useState(true);
+  const [advanceFilterScope, setAdvanceFilterScope] = useState<'all' | 'period' | 'active'>('all');
   const [detailMenuOpen, setDetailMenuOpen] = useState(false);
   const [cyclePickerOpen, setCyclePickerOpen] = useState(false);
+  const [detailAdvanceDraft, setDetailAdvanceDraft] = useState('0');
   const [detailOtherDedDraft, setDetailOtherDedDraft] = useState('0');
 
   // Modals: View Calculation (step-by-step math + Edit Allowances/Bonus), Record Salary Payment
@@ -222,6 +225,7 @@ export const PayrollView: React.FC = () => {
   const [adjForm, setAdjForm] = useState({
     allowances: '0',
     bonus: '0',
+    advanceRecovery: '0',
     otherDeductions: '0',
     notes: '',
   });
@@ -290,9 +294,8 @@ export const PayrollView: React.FC = () => {
           cycleNumber: sched.selectedCycle.cycleNumber,
           attendanceRecords: attendance,
           approvedLeaves: leaves,
-          activeAdvances: [],
+          activeAdvances: advances,
           settings,
-          overrideAdvanceRecovery: 0,
           referenceDateISO: todayISO,
           adminEmails: [],
         }).record;
@@ -309,7 +312,7 @@ export const PayrollView: React.FC = () => {
         attendanceCount: sched.attendanceCountInSelected,
       };
     });
-  }, [employeeSchedules, attendance, leaves, settings, todayISO]);
+  }, [employeeSchedules, attendance, leaves, advances, settings, todayISO]);
 
   // Build statement rows for historical/all payroll records
   const statementRows = useMemo<DisplayPayrollRow[]>(() => {
@@ -373,12 +376,19 @@ export const PayrollView: React.FC = () => {
     const paidPayrolls = payrolls.filter((p) => p.status === 'paid');
     const ungeneratedRows = currentCycleRows.filter((r) => !r.payroll);
     const activePaymentCount = salaryPayments.filter((pm) => pm.status !== 'reversed').length;
+    const activeAdvancesList = advances.filter(
+      (a) => a.status === 'active' && a.outstandingBalance > 0
+    );
+    const activeAdvancesTotal =
+      Math.round(activeAdvancesList.reduce((sum, a) => sum + a.outstandingBalance, 0) * 100) / 100;
 
     return {
       totalPayroll: totals.totalPayroll,
       pendingSalary: totals.pendingSalary,
       approvedSalary: totals.approvedSalary,
       salaryPaid: totals.salaryPaid,
+      activeAdvancesTotal,
+      activeAdvancesCount: activeAdvancesList.length,
       draftCount: draftPayrolls.length,
       approvedCount: approvedPayrolls.length,
       paidCount: paidPayrolls.length,
@@ -389,7 +399,7 @@ export const PayrollView: React.FC = () => {
         payrolls.filter((p) => p.status === 'payment_pending' || p.status === 'partially_paid').length +
         ungeneratedRows.filter((r) => r.endingSoonOrDue).length,
     };
-  }, [payrolls, salaryPayments, currentCycleRows]);
+  }, [payrolls, salaryPayments, advances, currentCycleRows]);
 
   // Rows displayed in the Overview list based on active filter tab
   const displayedOverviewRows = useMemo(() => {
@@ -478,8 +488,31 @@ export const PayrollView: React.FC = () => {
     const dueDate = activeCycle?.dueDate || cycleEnd;
 
     const canEditInline = Boolean(canManage && record && isPayrollEditableStatus(record.status));
+    const draftAdvance = Math.max(0, Math.round((Number(detailAdvanceDraft) || 0) * 100) / 100);
     const draftOther = Math.max(0, Math.round((Number(detailOtherDedDraft) || 0) * 100) / 100);
     const effectiveOther = canEditInline ? draftOther : record?.otherDeductions ?? 0;
+
+    const empAllAdvances = advances
+      .filter((a) => a.employeeId === employee.id)
+      .sort(
+        (a, b) =>
+          (b.advanceDate || '').localeCompare(a.advanceDate || '') ||
+          (b.clientUpdatedAt || 0) - (a.clientUpdatedAt || 0)
+      );
+    const empPeriodAdvances = empAllAdvances.filter(
+      (a) => a.advanceDate >= cycleStart && a.advanceDate <= cycleEnd
+    );
+    const empActiveAdvances = empAllAdvances.filter(
+      (a) => a.status === 'active' && a.outstandingBalance > 0
+    );
+    const empActiveAdvancesTotal =
+      Math.round(empActiveAdvances.reduce((sum, a) => sum + a.outstandingBalance, 0) * 100) / 100;
+    const empTotalAdvancesGiven =
+      Math.round(empAllAdvances.reduce((sum, a) => sum + a.amount, 0) * 100) / 100;
+    const empTotalAdvancesRecovered =
+      Math.round(empAllAdvances.reduce((sum, a) => sum + a.recoveredAmount, 0) * 100) / 100;
+    const empPeriodAdvancesTotal =
+      Math.round(empPeriodAdvances.reduce((sum, a) => sum + a.amount, 0) * 100) / 100;
 
     const calcResult = calculatePayrollWithBreakdown({
       employee,
@@ -489,26 +522,37 @@ export const PayrollView: React.FC = () => {
       monthYYYYMM: record?.month,
       attendanceRecords: attendance,
       approvedLeaves: leaves,
-      activeAdvances: [],
+      activeAdvances: advances,
       settings,
       allowances: record?.allowances ?? 0,
       bonus: record?.bonus ?? 0,
       otherDeductions: effectiveOther,
-      overrideAdvanceRecovery: 0,
+      overrideAdvanceRecovery: record
+        ? canEditInline
+          ? draftAdvance
+          : record.advanceRecovery
+        : undefined,
       referenceDateISO: todayISO,
       adminEmails: record?.adminEmails || [],
     });
 
     const displayRecord = record || calcResult.record;
+    const effectiveAdvance = record
+      ? canEditInline
+        ? draftAdvance
+        : record.advanceRecovery
+      : calcResult.record.advanceRecovery;
     const liveTotalDeductions = record
-      ? Math.round((record.unpaidLeaveDeduction + effectiveOther) * 100) / 100
+      ? Math.round((record.unpaidLeaveDeduction + effectiveAdvance + effectiveOther) * 100) / 100
       : calcResult.record.totalDeductions;
     const liveBalance = record
       ? Math.round((record.grossEarnings - liveTotalDeductions) * 100) / 100
       : calcResult.record.netSalary;
 
     const isDirty = Boolean(
-      canEditInline && record && draftOther !== record.otherDeductions
+      canEditInline &&
+        record &&
+        (draftOther !== record.otherDeductions || draftAdvance !== record.advanceRecovery)
     );
 
     const paymentSummary = record
@@ -517,6 +561,7 @@ export const PayrollView: React.FC = () => {
           approvedAmount: Math.max(0, liveBalance),
           totalPaid: 0,
           remainingBalance: Math.max(0, liveBalance),
+          extraPaidAmount: 0,
           activePayments: [],
           reversedPayments: [],
           allPayments: [],
@@ -527,6 +572,20 @@ export const PayrollView: React.FC = () => {
           lastPaymentMethod: '' as const,
           lastTransactionRef: '',
         };
+
+    const previousBalance = computeEmployeePreviousBalance({
+      employee,
+      targetCycleStartDate: cycleStart,
+      payrolls,
+      salaryPayments,
+      attendanceRecords: attendance,
+      approvedLeaves: leaves,
+      settings,
+      referenceDateISO: todayISO,
+    });
+
+    const totalPayableInclPrev =
+      Math.round((liveBalance - paymentSummary.totalPaid + previousBalance.totalBalance) * 100) / 100;
 
     return {
       employee,
@@ -540,11 +599,21 @@ export const PayrollView: React.FC = () => {
       cycleNum,
       dueDate,
       canEditInline,
+      effectiveAdvance,
       effectiveOther,
+      empAllAdvances,
+      empPeriodAdvances,
+      empActiveAdvances,
+      empActiveAdvancesTotal,
+      empTotalAdvancesGiven,
+      empTotalAdvancesRecovered,
+      empPeriodAdvancesTotal,
       liveTotalDeductions,
       liveBalance,
       isDirty,
       paymentSummary,
+      previousBalance,
+      totalPayableInclPrev,
     };
   }, [
     screen,
@@ -556,21 +625,26 @@ export const PayrollView: React.FC = () => {
     salaryPayments,
     attendance,
     leaves,
+    advances,
     settings,
     todayISO,
     canManage,
+    detailAdvanceDraft,
     detailOtherDedDraft,
   ]);
 
   // Sync draft deduction inputs whenever the opened payroll record changes
   useEffect(() => {
     if (!detailContext?.record) {
+      setDetailAdvanceDraft('0');
       setDetailOtherDedDraft('0');
       return;
     }
+    setDetailAdvanceDraft(String(detailContext.record.advanceRecovery ?? 0));
     setDetailOtherDedDraft(String(detailContext.record.otherDeductions ?? 0));
   }, [
     detailContext?.record?.id,
+    detailContext?.record?.advanceRecovery,
     detailContext?.record?.otherDeductions,
     detailContext?.record?.clientUpdatedAt,
   ]);
@@ -579,6 +653,7 @@ export const PayrollView: React.FC = () => {
     setSelectedEmployeeId(row.employee.id);
     setSelectedPayrollId(row.payroll?.id || null);
     setSelectedCycleByEmp((prev) => ({ ...prev, [row.employee.id]: row.cycle.cycleNumber }));
+    setDetailAdvanceDraft(String(row.payroll?.advanceRecovery ?? row.previewRecord.advanceRecovery ?? 0));
     setDetailOtherDedDraft(String(row.payroll?.otherDeductions ?? 0));
     setBreakdownExpanded(true);
     setDetailMenuOpen(false);
@@ -598,7 +673,7 @@ export const PayrollView: React.FC = () => {
       existingPayrolls: payrolls,
       attendanceRecords: attendance,
       approvedLeaves: leaves,
-      activeAdvances: [],
+      activeAdvances: advances,
       settings,
       adminEmails: getAdminEmailsList(),
     });
@@ -637,7 +712,7 @@ export const PayrollView: React.FC = () => {
         existingPayrolls: [...payrolls, ...toGenerate],
         attendanceRecords: attendance,
         approvedLeaves: leaves,
-        activeAdvances: [],
+        activeAdvances: advances,
         settings,
         adminEmails,
       });
@@ -672,14 +747,14 @@ export const PayrollView: React.FC = () => {
       employee: emp,
       attendanceRecords: attendance,
       approvedLeaves: leaves,
-      activeAdvances: [],
+      activeAdvances: advances,
       settings,
       preserveAdvanceOverride: false,
       adminEmails: getAdminEmailsList(),
     });
 
     await savePayroll(fresh, false);
-    notify(`Recalculated ${emp.fullName}'s payroll from latest attendance.`);
+    notify(`Recalculated ${emp.fullName}'s payroll from latest attendance & advances.`);
   };
 
   const handleRecalculateAllDrafts = async () => {
@@ -698,7 +773,7 @@ export const PayrollView: React.FC = () => {
         employee: emp,
         attendanceRecords: attendance,
         approvedLeaves: leaves,
-        activeAdvances: [],
+        activeAdvances: advances,
         settings,
         preserveAdvanceOverride: false,
         adminEmails,
@@ -706,15 +781,20 @@ export const PayrollView: React.FC = () => {
       await savePayroll(fresh, false);
       updatedCount++;
     }
-    notify(`Recalculated ${updatedCount} payroll statement(s) from latest attendance.`);
+    notify(`Recalculated ${updatedCount} payroll statement(s) from latest attendance & advances.`);
   };
 
   const handleSaveDetailDeductions = async (
-    overrideOther?: number
+    overrideOther?: number,
+    overrideAdvance?: number
   ): Promise<PayrollRecord | null> => {
     if (!detailContext?.record || !isPayrollEditableStatus(detailContext.record.status)) {
       return detailContext?.record || null;
     }
+    const nextAdvance = Math.max(
+      0,
+      overrideAdvance !== undefined ? overrideAdvance : Number(detailAdvanceDraft) || 0
+    );
     const nextOther = Math.max(
       0,
       overrideOther !== undefined ? overrideOther : Number(detailOtherDedDraft) || 0
@@ -722,11 +802,12 @@ export const PayrollView: React.FC = () => {
     const updated = applyPayrollManualAdjustments(detailContext.record, {
       allowances: detailContext.record.allowances,
       bonus: detailContext.record.bonus,
-      advanceRecovery: 0,
+      advanceRecovery: nextAdvance,
       otherDeductions: nextOther,
       notes: detailContext.record.notes,
     });
     await savePayroll(updated, false);
+    setDetailAdvanceDraft(String(updated.advanceRecovery));
     setDetailOtherDedDraft(String(updated.otherDeductions));
     notify(
       updated.netSalary < 0
@@ -742,11 +823,13 @@ export const PayrollView: React.FC = () => {
     const updated = applyPayrollManualAdjustments(detailContext.record, {
       allowances: Math.max(0, Number(adjForm.allowances) || 0),
       bonus: Math.max(0, Number(adjForm.bonus) || 0),
-      advanceRecovery: 0,
+      advanceRecovery: Math.max(0, Number(adjForm.advanceRecovery) || 0),
       otherDeductions: Math.max(0, Number(adjForm.otherDeductions) || 0),
       notes: adjForm.notes,
     });
     await savePayroll(updated, false);
+    setDetailAdvanceDraft(String(updated.advanceRecovery));
+    setDetailOtherDedDraft(String(updated.otherDeductions));
     setEditingAllowances(false);
     setShowCalcModal(false);
     notify(`Updated adjustments for ${updated.employeeName}.`);
@@ -1093,12 +1176,29 @@ export const PayrollView: React.FC = () => {
       cycleEnd,
       dueDate,
       canEditInline,
+      effectiveAdvance,
       effectiveOther,
+      empAllAdvances,
+      empPeriodAdvances,
+      empActiveAdvances,
+      empActiveAdvancesTotal,
+      empTotalAdvancesGiven,
+      empTotalAdvancesRecovered,
+      empPeriodAdvancesTotal,
       liveTotalDeductions,
       liveBalance,
       isDirty,
       paymentSummary,
+      previousBalance,
+      totalPayableInclPrev,
     } = detailContext;
+
+    const visibleEmployeeAdvances =
+      advanceFilterScope === 'period'
+        ? empPeriodAdvances
+        : advanceFilterScope === 'active'
+        ? empActiveAdvances
+        : empAllAdvances;
 
     const isExtraPaid = liveBalance < 0;
     const isSettled = liveBalance === 0;
@@ -1230,7 +1330,8 @@ export const PayrollView: React.FC = () => {
                           setAdjForm({
                             allowances: String(record.allowances ?? 0),
                             bonus: String(record.bonus ?? 0),
-                            otherDeductions: String(record.otherDeductions ?? 0),
+                            advanceRecovery: String(effectiveAdvance),
+                            otherDeductions: String(effectiveOther),
                             notes: record.notes || '',
                           });
                           setEditingAllowances(true);
@@ -1477,6 +1578,108 @@ export const PayrollView: React.FC = () => {
 
           <GoldCoinsIllustration negative={isExtraPaid} />
         </div>
+
+        {/* PREVIOUS MONTH BALANCE (CARRY-FORWARD) STRIP — shown whenever prior periods have unpaid due or extra paid credit */}
+        {previousBalance.totalBalance !== 0 && (
+          <div
+            className={`rounded-2xl border px-4 py-3 space-y-2 shadow-2xs ${
+              previousBalance.totalBalance > 0
+                ? 'bg-amber-50/90 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/80'
+                : 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/80'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <div
+                  className={`font-display font-extrabold flex items-center gap-1.5 ${
+                    previousBalance.totalBalance > 0
+                      ? 'text-amber-950 dark:text-amber-200'
+                      : 'text-emerald-950 dark:text-emerald-200'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {previousBalance.totalBalance > 0
+                      ? 'Previous Month Balance (Due)'
+                      : 'Previous Month Balance (Extra Paid Credit)'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                  {previousBalance.totalBalance > 0
+                    ? 'Carried forward unpaid balance from earlier pay period(s)'
+                    : 'Extra amount paid in earlier pay period(s) — deduct from next payout'}
+                </p>
+              </div>
+              <div className="text-right shrink-0">
+                <div
+                  className={`font-display tabular-nums text-base font-extrabold ${
+                    previousBalance.totalBalance > 0
+                      ? 'text-amber-800 dark:text-amber-300'
+                      : 'text-emerald-700 dark:text-emerald-300'
+                  }`}
+                >
+                  {previousBalance.totalBalance > 0
+                    ? `+${formatINR(previousBalance.totalBalance)}`
+                    : `−${formatINR(Math.abs(previousBalance.totalBalance))}`}
+                </div>
+              </div>
+            </div>
+
+            {previousBalance.items.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {previousBalance.items.map((item) => {
+                  const matchedCycle = cycles.find(
+                    (c) => c.startDate === item.startDate && c.endDate === item.endDate
+                  );
+                  return (
+                    <button
+                      key={`${item.startDate}_${item.endDate}`}
+                      type="button"
+                      onClick={() => {
+                        if (matchedCycle) {
+                          setSelectedCycleByEmp((prev) => ({
+                            ...prev,
+                            [employee.id]: matchedCycle.cycleNumber,
+                          }));
+                        }
+                        setSelectedPayrollId(item.payrollId || null);
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold border transition hover:opacity-85 ${
+                        item.balance > 0
+                          ? 'bg-white/80 dark:bg-amber-900/40 border-amber-200 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                          : 'bg-white/80 dark:bg-emerald-900/40 border-emerald-200 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200'
+                      }`}
+                    >
+                      <span>{item.periodLabel}:</span>
+                      <span className="font-mono">
+                        {item.balance > 0
+                          ? `+${formatINR(item.balance)}`
+                          : `−${formatINR(Math.abs(item.balance))}`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/60 flex items-center justify-between text-xs">
+              <span className="font-bold text-slate-700 dark:text-slate-200">
+                Total Payable (incl. Previous Balance)
+              </span>
+              <span
+                className={`font-display tabular-nums text-sm font-extrabold ${
+                  totalPayableInclPrev < 0
+                    ? 'text-rose-700 dark:text-rose-300'
+                    : 'text-[#0052CC] dark:text-sky-300'
+                }`}
+              >
+                {totalPayableInclPrev < 0
+                  ? `Extra Paid ${formatINR(Math.abs(totalPayableInclPrev))}`
+                  : formatINR(totalPayableInclPrev)}
+              </span>
+            </div>
+          </div>
+        )}
 
         {/* ABOVE-THE-FOLD "MARK SALARY AS PAID" ACTION BAR (Immediately visible on mobile & desktop) */}
         {canMarkSalaryPaid && record ? (
@@ -1822,6 +2025,49 @@ export const PayrollView: React.FC = () => {
                 <div className="px-2 space-y-2.5 text-xs">
                   {canEditInline ? (
                     <>
+                      {/* Salary Advance Recovery (Editable) */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <label className="font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                              <HandCoins className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              <span>Salary Advance</span>
+                            </label>
+                            {empActiveAdvancesTotal > 0 && (
+                              <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-amber-700 dark:text-amber-300 font-semibold">
+                                <span>Active balance: {formatINR(empActiveAdvancesTotal)}</span>
+                                {Number(detailAdvanceDraft) !== empActiveAdvancesTotal && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDetailAdvanceDraft(String(empActiveAdvancesTotal))}
+                                    className="px-1.5 py-0.2 rounded-md bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 hover:underline font-bold"
+                                  >
+                                    Apply full
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="text-slate-400 font-semibold">₹</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step="any"
+                              value={detailAdvanceDraft}
+                              onChange={(e) => setDetailAdvanceDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void handleSaveDetailDeductions();
+                                }
+                              }}
+                              className="w-24 px-2.5 py-1.5 text-right font-mono font-bold text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-xl bg-amber-50/70 dark:bg-slate-800 focus:bg-white dark:focus:bg-slate-900 focus:border-blue-500 outline-none"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
                       <div className="flex items-center justify-between gap-2">
                         <label className="font-semibold text-slate-700 dark:text-slate-200">
                           Other Deduction
@@ -1868,6 +2114,28 @@ export const PayrollView: React.FC = () => {
                     </>
                   ) : (
                     <>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
+                            <HandCoins className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <span>Salary Advance</span>
+                          </span>
+                          {!record && empActiveAdvancesTotal > 0 && (
+                            <span className="block text-[10px] text-amber-700 dark:text-amber-300 font-semibold">
+                              Auto-adjusted from active advances ({formatINR(empActiveAdvancesTotal)})
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`font-mono tabular-nums font-semibold ${
+                            effectiveAdvance > 0
+                              ? 'text-amber-700 dark:text-amber-300'
+                              : 'text-slate-900 dark:text-white'
+                          }`}
+                        >
+                          {formatINR(effectiveAdvance)}
+                        </span>
+                      </div>
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-medium text-slate-700 dark:text-slate-200">
                           Other Deduction
@@ -1929,6 +2197,212 @@ export const PayrollView: React.FC = () => {
           )}
         </div>
 
+        {/* DATEWISE SALARY ADVANCES GIVEN CARD (Always visible on Individual Payroll Details) */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-[0_4px_16px_rgba(15,23,42,0.05)] space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-display font-bold text-sm text-slate-900 dark:text-white min-w-0">
+              <div className="w-6 h-6 rounded-full bg-amber-500 text-white flex items-center justify-center shrink-0">
+                <HandCoins className="w-3.5 h-3.5" />
+              </div>
+              <span className="truncate">Salary Advances Given</span>
+              <span className="px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-200 text-[10px] font-extrabold shrink-0">
+                {empAllAdvances.length}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigateTo('advances')}
+              className="text-xs font-bold text-amber-700 dark:text-amber-300 hover:underline shrink-0"
+            >
+              {canManage ? '+ Pay Advance →' : 'Manage →'}
+            </button>
+          </div>
+
+          {empAllAdvances.length > 0 ? (
+            <>
+              {/* 3 Compact Summary Tiles */}
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="rounded-2xl bg-[#FFF6CC] dark:bg-amber-950/40 p-2.5">
+                  <div className="text-[10px] font-bold text-amber-900/80 dark:text-amber-300">
+                    Total Given
+                  </div>
+                  <div className="font-display tabular-nums text-sm font-extrabold text-slate-900 dark:text-white mt-0.5 truncate">
+                    {formatINR(empTotalAdvancesGiven)}
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-[#E2FDE9] dark:bg-emerald-950/40 p-2.5">
+                  <div className="text-[10px] font-bold text-emerald-900/80 dark:text-emerald-300">
+                    Recovered
+                  </div>
+                  <div className="font-display tabular-nums text-sm font-extrabold text-emerald-700 dark:text-emerald-300 mt-0.5 truncate">
+                    {formatINR(empTotalAdvancesRecovered)}
+                  </div>
+                </div>
+                <div
+                  className={`rounded-2xl p-2.5 ${
+                    empActiveAdvancesTotal > 0
+                      ? 'bg-[#FFE8EE] dark:bg-rose-950/40'
+                      : 'bg-[#E8F3FF] dark:bg-blue-950/40'
+                  }`}
+                >
+                  <div
+                    className={`text-[10px] font-bold ${
+                      empActiveAdvancesTotal > 0
+                        ? 'text-rose-900/80 dark:text-rose-300'
+                        : 'text-sky-900/80 dark:text-sky-300'
+                    }`}
+                  >
+                    Outstanding
+                  </div>
+                  <div
+                    className={`font-display tabular-nums text-sm font-extrabold mt-0.5 truncate ${
+                      empActiveAdvancesTotal > 0
+                        ? 'text-rose-700 dark:text-rose-300'
+                        : 'text-[#0052CC] dark:text-sky-300'
+                    }`}
+                  >
+                    {formatINR(empActiveAdvancesTotal)}
+                  </div>
+                </div>
+              </div>
+
+              {/* Filter Scope Pills: All | This Period | Active */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {(
+                  [
+                    { id: 'all', label: `All (${empAllAdvances.length})` },
+                    {
+                      id: 'period',
+                      label: `This Period (${empPeriodAdvances.length})${
+                        empPeriodAdvancesTotal > 0 ? ` · ${formatINR(empPeriodAdvancesTotal)}` : ''
+                      }`,
+                    },
+                    { id: 'active', label: `Active (${empActiveAdvances.length})` },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setAdvanceFilterScope(opt.id)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-colors ${
+                      advanceFilterScope === opt.id
+                        ? 'bg-amber-500 text-white shadow-2xs'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-amber-50 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Datewise Advance Ledger Rows */}
+              {visibleEmployeeAdvances.length === 0 ? (
+                <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 px-3.5 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                  {advanceFilterScope === 'period'
+                    ? `No salary advances were given between ${formatCompactPeriod(cycleStart, cycleEnd)}.`
+                    : 'No active outstanding salary advances.'}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {visibleEmployeeAdvances.map((adv) => {
+                    const isInCurrentPeriod =
+                      adv.advanceDate >= cycleStart && adv.advanceDate <= cycleEnd;
+                    const isActiveAdv = adv.status === 'active' && adv.outstandingBalance > 0;
+                    return (
+                      <div
+                        key={adv.id}
+                        className={`rounded-2xl border px-3 py-2.5 text-xs space-y-1.5 ${
+                          isActiveAdv
+                            ? 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200/80 dark:border-amber-800/60'
+                            : 'bg-slate-50/80 dark:bg-slate-800/50 border-slate-100 dark:border-slate-800'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="inline-flex items-center gap-1 font-bold text-slate-900 dark:text-white">
+                                <Calendar className="w-3 h-3 text-amber-600 shrink-0" />
+                                <span>{formatShortDate(adv.advanceDate)}</span>
+                              </span>
+                              {isInCurrentPeriod && (
+                                <span className="px-1.5 py-0.2 rounded-md bg-blue-100 dark:bg-blue-950/70 text-[#0052CC] dark:text-sky-300 text-[10px] font-bold">
+                                  This Period
+                                </span>
+                              )}
+                              <span
+                                className={`px-1.5 py-0.2 rounded-md text-[10px] font-bold ${
+                                  isActiveAdv
+                                    ? 'bg-amber-200/80 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200'
+                                    : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                                }`}
+                              >
+                                {isActiveAdv ? 'Active' : 'Settled'}
+                              </span>
+                            </div>
+                            {adv.reason && (
+                              <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 break-words">
+                                {adv.reason}
+                              </div>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="font-display tabular-nums text-sm font-extrabold text-slate-900 dark:text-white">
+                              {formatINR(adv.amount)}
+                            </div>
+                            <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                              Given
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-700/60 text-[11px]">
+                          <div className="text-slate-600 dark:text-slate-300 font-medium">
+                            <span>Recovered: </span>
+                            <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                              {formatINR(adv.recoveredAmount)}
+                            </span>
+                            {adv.monthlyRecoveryAmount > 0 &&
+                              adv.monthlyRecoveryAmount < adv.amount && (
+                                <span className="text-slate-400">
+                                  {' '}
+                                  · {formatINR(adv.monthlyRecoveryAmount)}/mo
+                                </span>
+                              )}
+                          </div>
+                          <div
+                            className={`font-mono font-bold shrink-0 ${
+                              isActiveAdv
+                                ? 'text-rose-700 dark:text-rose-300'
+                                : 'text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {isActiveAdv ? `Bal: ${formatINR(adv.outstandingBalance)}` : 'Bal: ₹0'}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 px-3.5 py-3.5 flex items-center justify-between gap-2 text-xs">
+              <span className="text-slate-500 dark:text-slate-400">
+                No salary advances recorded for {employee.fullName.split(' ')[0]} yet.
+              </span>
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => navigateTo('advances')}
+                  className="px-2.5 py-1 rounded-xl bg-[#FFF3DC] dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 font-bold shrink-0"
+                >
+                  Give Advance
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* PAYMENT STATUS & PAYMENT HISTORY CARD (Always visible on Individual Payroll Details) */}
         <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-[0_4px_16px_rgba(15,23,42,0.05)] space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -1964,12 +2438,32 @@ export const PayrollView: React.FC = () => {
                 {formatINR(paymentSummary.totalPaid)}
               </div>
             </div>
-            <div className="rounded-2xl bg-[#FFF6CC] dark:bg-amber-950/40 p-2.5">
-              <div className="text-[10px] font-bold text-amber-900/80 dark:text-amber-300">
-                Remaining
+            <div
+              className={`rounded-2xl p-2.5 ${
+                paymentSummary.extraPaidAmount > 0
+                  ? 'bg-[#FFE8EE] dark:bg-rose-950/40'
+                  : 'bg-[#FFF6CC] dark:bg-amber-950/40'
+              }`}
+            >
+              <div
+                className={`text-[10px] font-bold ${
+                  paymentSummary.extraPaidAmount > 0
+                    ? 'text-rose-900/80 dark:text-rose-300'
+                    : 'text-amber-900/80 dark:text-amber-300'
+                }`}
+              >
+                {paymentSummary.extraPaidAmount > 0 ? 'Extra Paid' : 'Remaining'}
               </div>
-              <div className="font-display tabular-nums text-sm font-extrabold text-amber-800 dark:text-amber-200 mt-0.5">
-                {formatINR(paymentSummary.remainingBalance)}
+              <div
+                className={`font-display tabular-nums text-sm font-extrabold mt-0.5 ${
+                  paymentSummary.extraPaidAmount > 0
+                    ? 'text-rose-700 dark:text-rose-300'
+                    : 'text-amber-800 dark:text-amber-200'
+                }`}
+              >
+                {paymentSummary.extraPaidAmount > 0
+                  ? formatINR(paymentSummary.extraPaidAmount)
+                  : formatINR(paymentSummary.remainingBalance)}
               </div>
             </div>
           </div>
@@ -2239,245 +2733,308 @@ export const PayrollView: React.FC = () => {
           </div>
         </div>
 
-        {/* SIMPLE STEP-BY-STEP CALCULATION MODAL (opened from "View Calculation") */}
-        {showCalcModal && (
-          <div
-            className="fixed inset-0 z-[60] bg-slate-950/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-3 pb-24 sm:p-4 overflow-y-auto"
-            onClick={() => setShowCalcModal(false)}
-          >
+        {/* SIMPLE STEP-BY-STEP CALCULATION MODAL (portaled above bottom nav) */}
+        {showCalcModal &&
+          createPortal(
             <div
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl w-full max-w-md max-h-[85vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
+              className="fixed inset-0 z-[110] bg-slate-950/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-3 sm:p-4 overflow-y-auto"
+              onClick={() => setShowCalcModal(false)}
             >
-              <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-slate-800">
-                <div>
-                  <h3 className="font-display font-extrabold text-base text-slate-900 dark:text-white">
-                    {editingAllowances ? 'Edit Adjustments' : 'Simple Salary Calculation'}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {employee.fullName} · {formatCompactPeriod(cycleStart, cycleEnd)}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowCalcModal(false)}
-                  className="p-1.5 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {editingAllowances && record && canEditInline ? (
-                <form onSubmit={handleSaveAllowancesForm} className="space-y-3 text-xs">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                        Allowances (₹)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="any"
-                        value={adjForm.allowances}
-                        onChange={(e) => setAdjForm({ ...adjForm, allowances: e.target.value })}
-                        className="w-full px-3 py-2 font-mono border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                        Bonus (₹)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="any"
-                        value={adjForm.bonus}
-                        onChange={(e) => setAdjForm({ ...adjForm, bonus: e.target.value })}
-                        className="w-full px-3 py-2 font-mono border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
-                      />
-                    </div>
-                    <div className="col-span-2">
-                      <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                        Other Deductions (₹)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="any"
-                        value={adjForm.otherDeductions}
-                        onChange={(e) => setAdjForm({ ...adjForm, otherDeductions: e.target.value })}
-                        className="w-full px-3 py-2 font-mono border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
-                      />
-                    </div>
-                  </div>
+              <div
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl w-full max-w-md max-h-[85vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-slate-800">
                   <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
-                      Notes
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={300}
-                      value={adjForm.notes}
-                      onChange={(e) => setAdjForm({ ...adjForm, notes: e.target.value })}
-                      placeholder="Optional note..."
-                      className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
-                    />
-                  </div>
-                  <div className="flex justify-end gap-2 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditingAllowances(false)}
-                      className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold"
-                    >
-                      Back
-                    </button>
-                    <button
-                      type="submit"
-                      className="px-4 py-2 rounded-xl bg-[#16A34A] text-white font-bold"
-                    >
-                      Save Adjustments
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <div className="space-y-3 text-xs">
-                  {/* Step 1 */}
-                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3.5 space-y-1">
-                    <div className="text-[11px] font-bold uppercase tracking-wide text-blue-600 dark:text-blue-400">
-                      Step 1 · Daily Salary Rate
-                    </div>
-                    <div className="font-semibold text-slate-800 dark:text-slate-100">
-                      {employee.monthlySalary > 0
-                        ? `${formatINR(employee.monthlySalary)} monthly ÷ ${breakdown.basisDays} days = ${formatINR(breakdown.dailyRate)} / day`
-                        : `${formatINR(breakdown.dailyRate)} daily wage`}
-                    </div>
-                  </div>
-
-                  {/* Step 2 */}
-                  <div className="rounded-2xl bg-[#E5FAEC] dark:bg-emerald-950/40 p-3.5 space-y-1">
-                    <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
-                      Step 2 · Salary Earned (+)
-                    </div>
-                    <div className="flex justify-between font-medium text-slate-800 dark:text-slate-200">
-                      <span>
-                        {displayRecord.payableWorkingDays} payable day{displayRecord.payableWorkingDays === 1 ? '' : 's'} × {formatINR(breakdown.dailyRate)}
-                      </span>
-                      <span className="font-mono font-bold">{formatINR(displayRecord.monthlyBasicSalary)}</span>
-                    </div>
-                    {displayRecord.overtimePay > 0 && (
-                      <div className="flex justify-between text-slate-700 dark:text-slate-300">
-                        <span>Overtime ({displayRecord.overtimeHours}h)</span>
-                        <span className="font-mono">+{formatINR(displayRecord.overtimePay)}</span>
-                      </div>
-                    )}
-                    {displayRecord.allowances + displayRecord.bonus > 0 && (
-                      <div className="flex justify-between text-slate-700 dark:text-slate-300">
-                        <span>Allowances &amp; Bonus</span>
-                        <span className="font-mono">
-                          +{formatINR(displayRecord.allowances + displayRecord.bonus)}
-                        </span>
-                      </div>
-                    )}
-                    <div className="flex justify-between pt-1.5 border-t border-emerald-200/70 dark:border-emerald-800 font-extrabold text-emerald-900 dark:text-emerald-200">
-                      <span>Total Earned</span>
-                      <span className="font-mono">{formatINR(displayRecord.grossEarnings)}</span>
-                    </div>
-                  </div>
-
-                  {/* Step 3 */}
-                  <div className="rounded-2xl bg-[#FFE8EE] dark:bg-rose-950/40 p-3.5 space-y-1">
-                    <div className="text-[11px] font-bold uppercase tracking-wide text-rose-700 dark:text-rose-300">
-                      Step 3 · Deductions (−)
-                    </div>
-                    <div className="flex justify-between text-slate-700 dark:text-slate-300">
-                      <span>Other Deductions</span>
-                      <span className="font-mono">{formatINR(effectiveOther)}</span>
-                    </div>
-                    {displayRecord.unpaidLeaveDeduction > 0 && (
-                      <div className="flex justify-between text-slate-700 dark:text-slate-300">
-                        <span>Unpaid Leave Deduction</span>
-                        <span className="font-mono">{formatINR(displayRecord.unpaidLeaveDeduction)}</span>
-                      </div>
-                    )}
-                    <div className="flex justify-between pt-1.5 border-t border-rose-200/70 dark:border-rose-800 font-extrabold text-rose-900 dark:text-rose-200">
-                      <span>Total Deductions</span>
-                      <span className="font-mono">− {formatINR(liveTotalDeductions)}</span>
-                    </div>
-                  </div>
-
-                  {/* Step 4 Final Answer */}
-                  <div
-                    className={`rounded-2xl p-3.5 border ${
-                      isExtraPaid
-                        ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800'
-                        : 'bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`font-extrabold ${
-                          isExtraPaid
-                            ? 'text-rose-900 dark:text-rose-200'
-                            : 'text-blue-950 dark:text-blue-200'
-                        }`}
-                      >
-                        {isExtraPaid
-                          ? 'EXTRA PAID (TO RECOVER)'
-                          : isSettled
-                          ? 'ALL SETTLED'
-                          : 'NET TO PAY EMPLOYEE'}
-                      </span>
-                      <span
-                        className={`font-display tabular-nums text-lg font-extrabold ${
-                          isExtraPaid
-                            ? 'text-rose-700 dark:text-rose-300'
-                            : 'text-[#0052CC] dark:text-white'
-                        }`}
-                      >
-                        {formatINR(liveBalance)}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
-                      {isExtraPaid
-                        ? `Deductions (${formatINR(liveTotalDeductions)}) are higher than Earned (${formatINR(displayRecord.grossEarnings)}) by ${formatINR(Math.abs(liveBalance))}. You have paid ${formatINR(Math.abs(liveBalance))} extra.`
-                        : `Earned (${formatINR(displayRecord.grossEarnings)}) − Deductions (${formatINR(liveTotalDeductions)}) = ${formatINR(liveBalance)}.`}
+                    <h3 className="font-display font-extrabold text-base text-slate-900 dark:text-white">
+                      {editingAllowances ? 'Edit Adjustments' : 'Simple Salary Calculation'}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {employee.fullName} · {formatCompactPeriod(cycleStart, cycleEnd)}
                     </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowCalcModal(false)}
+                    className="p-1.5 rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
 
-                  <div className="flex justify-between items-center pt-1">
-                    {canEditInline && record ? (
+                {editingAllowances && record && canEditInline ? (
+                  <form onSubmit={handleSaveAllowancesForm} className="space-y-3 text-xs">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                          Allowances (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={adjForm.allowances}
+                          onChange={(e) => setAdjForm({ ...adjForm, allowances: e.target.value })}
+                          className="w-full px-3 py-2 font-mono border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                          Bonus (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={adjForm.bonus}
+                          onChange={(e) => setAdjForm({ ...adjForm, bonus: e.target.value })}
+                          className="w-full px-3 py-2 font-mono border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                          Salary Advance (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={adjForm.advanceRecovery}
+                          onChange={(e) =>
+                            setAdjForm({ ...adjForm, advanceRecovery: e.target.value })
+                          }
+                          className="w-full px-3 py-2 font-mono border border-amber-200 dark:border-amber-800 rounded-xl bg-amber-50/60 dark:bg-slate-800 text-amber-800 dark:text-amber-200"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                          Other Deductions (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={adjForm.otherDeductions}
+                          onChange={(e) =>
+                            setAdjForm({ ...adjForm, otherDeductions: e.target.value })
+                          }
+                          className="w-full px-3 py-2 font-mono border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                        Notes
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={300}
+                        value={adjForm.notes}
+                        onChange={(e) => setAdjForm({ ...adjForm, notes: e.target.value })}
+                        placeholder="Optional note..."
+                        className="w-full px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                    <div className="flex justify-end gap-2 pt-2">
                       <button
                         type="button"
-                        onClick={() => {
-                          setAdjForm({
-                            allowances: String(record.allowances ?? 0),
-                            bonus: String(record.bonus ?? 0),
-                            otherDeductions: String(effectiveOther),
-                            notes: record.notes || '',
-                          });
-                          setEditingAllowances(true);
-                        }}
-                        className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
+                        onClick={() => setEditingAllowances(false)}
+                        className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-bold"
                       >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        Edit Bonus / Allowances
+                        Back
                       </button>
-                    ) : (
-                      <span />
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowCalcModal(false)}
-                      className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold"
+                      <button
+                        type="submit"
+                        className="px-4 py-2 rounded-xl bg-[#16A34A] text-white font-bold"
+                      >
+                        Save Adjustments
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="space-y-3 text-xs">
+                    {/* Step 1 */}
+                    <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3.5 space-y-1">
+                      <div className="text-[11px] font-bold uppercase tracking-wide text-blue-600 dark:text-blue-400">
+                        Step 1 · Daily Salary Rate
+                      </div>
+                      <div className="font-semibold text-slate-800 dark:text-slate-100">
+                        {employee.monthlySalary > 0
+                          ? `${formatINR(employee.monthlySalary)} monthly ÷ ${breakdown.basisDays} days = ${formatINR(breakdown.dailyRate)} / day`
+                          : `${formatINR(breakdown.dailyRate)} daily wage`}
+                      </div>
+                    </div>
+
+                    {/* Step 2 */}
+                    <div className="rounded-2xl bg-[#E5FAEC] dark:bg-emerald-950/40 p-3.5 space-y-1">
+                      <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                        Step 2 · Salary Earned (+)
+                      </div>
+                      <div className="flex justify-between font-medium text-slate-800 dark:text-slate-200">
+                        <span>
+                          {displayRecord.payableWorkingDays} payable day{displayRecord.payableWorkingDays === 1 ? '' : 's'} × {formatINR(breakdown.dailyRate)}
+                        </span>
+                        <span className="font-mono font-bold">{formatINR(displayRecord.monthlyBasicSalary)}</span>
+                      </div>
+                      {displayRecord.overtimePay > 0 && (
+                        <div className="flex justify-between text-slate-700 dark:text-slate-300">
+                          <span>Overtime ({displayRecord.overtimeHours}h)</span>
+                          <span className="font-mono">+{formatINR(displayRecord.overtimePay)}</span>
+                        </div>
+                      )}
+                      {displayRecord.allowances + displayRecord.bonus > 0 && (
+                        <div className="flex justify-between text-slate-700 dark:text-slate-300">
+                          <span>Allowances &amp; Bonus</span>
+                          <span className="font-mono">
+                            +{formatINR(displayRecord.allowances + displayRecord.bonus)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between pt-1.5 border-t border-emerald-200/70 dark:border-emerald-800 font-extrabold text-emerald-900 dark:text-emerald-200">
+                        <span>Total Earned</span>
+                        <span className="font-mono">{formatINR(displayRecord.grossEarnings)}</span>
+                      </div>
+                    </div>
+
+                    {/* Step 3 */}
+                    <div className="rounded-2xl bg-[#FFE8EE] dark:bg-rose-950/40 p-3.5 space-y-1">
+                      <div className="text-[11px] font-bold uppercase tracking-wide text-rose-700 dark:text-rose-300">
+                        Step 3 · Deductions (−)
+                      </div>
+                      <div className="flex justify-between text-slate-700 dark:text-slate-300">
+                        <span>Salary Advance Recovery</span>
+                        <span className="font-mono font-semibold text-amber-800 dark:text-amber-300">
+                          {formatINR(effectiveAdvance)}
+                        </span>
+                      </div>
+                      {empAllAdvances.length > 0 && (
+                        <div className="pl-2.5 border-l-2 border-amber-300 dark:border-amber-700 space-y-1 my-1">
+                          {(empActiveAdvances.length > 0 ? empActiveAdvances : empAllAdvances.slice(0, 5)).map(
+                            (adv) => (
+                              <div
+                                key={adv.id}
+                                className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300"
+                              >
+                                <span className="truncate">
+                                  {formatShortDate(adv.advanceDate)}
+                                  {adv.reason ? ` · ${adv.reason}` : ''}
+                                </span>
+                                <span className="font-mono shrink-0">
+                                  Given {formatINR(adv.amount)}
+                                  {adv.outstandingBalance > 0
+                                    ? ` (Bal ${formatINR(adv.outstandingBalance)})`
+                                    : ' (Settled)'}
+                                </span>
+                              </div>
+                            )
+                          )}
+                        </div>
+                      )}
+                      <div className="flex justify-between text-slate-700 dark:text-slate-300">
+                        <span>Other Deductions</span>
+                        <span className="font-mono">{formatINR(effectiveOther)}</span>
+                      </div>
+                      {displayRecord.unpaidLeaveDeduction > 0 && (
+                        <div className="flex justify-between text-slate-700 dark:text-slate-300">
+                          <span>Unpaid Leave Deduction</span>
+                          <span className="font-mono">{formatINR(displayRecord.unpaidLeaveDeduction)}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between pt-1.5 border-t border-rose-200/70 dark:border-rose-800 font-extrabold text-rose-900 dark:text-rose-200">
+                        <span>Total Deductions</span>
+                        <span className="font-mono">− {formatINR(liveTotalDeductions)}</span>
+                      </div>
+                    </div>
+
+                    {/* Step 4 Final Answer */}
+                    <div
+                      className={`rounded-2xl p-3.5 border ${
+                        isExtraPaid
+                          ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800'
+                          : 'bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800'
+                      }`}
                     >
-                      Done
-                    </button>
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`font-extrabold ${
+                            isExtraPaid
+                              ? 'text-rose-900 dark:text-rose-200'
+                              : 'text-blue-950 dark:text-blue-200'
+                          }`}
+                        >
+                          {isExtraPaid
+                            ? 'EXTRA PAID (TO RECOVER)'
+                            : isSettled
+                            ? 'ALL SETTLED'
+                            : 'NET TO PAY EMPLOYEE'}
+                        </span>
+                        <span
+                          className={`font-display tabular-nums text-lg font-extrabold ${
+                            isExtraPaid
+                              ? 'text-rose-700 dark:text-rose-300'
+                              : 'text-[#0052CC] dark:text-white'
+                          }`}
+                        >
+                          {formatINR(liveBalance)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-1">
+                        {isExtraPaid
+                          ? `Deductions (${formatINR(liveTotalDeductions)}) are higher than Earned (${formatINR(displayRecord.grossEarnings)}) by ${formatINR(Math.abs(liveBalance))}. You have paid ${formatINR(Math.abs(liveBalance))} extra.`
+                          : `Earned (${formatINR(displayRecord.grossEarnings)}) − Deductions (${formatINR(liveTotalDeductions)}) = ${formatINR(liveBalance)}.`}
+                      </p>
+                      {previousBalance.totalBalance !== 0 && (
+                        <div className="mt-2 pt-2 border-t border-slate-200/80 dark:border-slate-700 flex items-center justify-between text-[11px] font-bold">
+                          <span className="text-slate-700 dark:text-slate-200">
+                            With Previous Balance (
+                            {previousBalance.totalBalance > 0
+                              ? `+${formatINR(previousBalance.totalBalance)}`
+                              : `−${formatINR(Math.abs(previousBalance.totalBalance))}`}
+                            )
+                          </span>
+                          <span className="font-mono text-[#0052CC] dark:text-sky-300">
+                            {formatINR(totalPayableInclPrev)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex justify-between items-center pt-1">
+                      {canEditInline && record ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAdjForm({
+                              allowances: String(record.allowances ?? 0),
+                              bonus: String(record.bonus ?? 0),
+                              advanceRecovery: String(effectiveAdvance),
+                              otherDeductions: String(effectiveOther),
+                              notes: record.notes || '',
+                            });
+                            setEditingAllowances(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 text-xs font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          Edit Bonus / Allowances
+                        </button>
+                      ) : (
+                        <span />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowCalcModal(false)}
+                        className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold"
+                      >
+                        Done
+                      </button>
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
+                )}
+              </div>
+            </div>,
+            document.body
+          )}
 
         {/* COMPLETE SALARY PAYMENT MODAL (Form → Explicit Confirmation → PDF Receipt & WhatsApp) */}
         {paymentModalRecord && (
@@ -2628,22 +3185,27 @@ export const PayrollView: React.FC = () => {
           </div>
         </button>
 
-        {/* Card 2: Soft Yellow - Pending Salary */}
+        {/* Card 2: Soft Yellow - Salary Advances (replaces Pending Salary KPI) */}
         <button
           type="button"
-          onClick={() => setOverviewTab('pending')}
+          onClick={() => navigateTo('advances')}
           className="text-left rounded-3xl bg-gradient-to-br from-[#FFF6CC] to-[#FFE794] dark:from-amber-950/70 dark:to-amber-900/40 border border-amber-200/70 dark:border-amber-800/70 p-3 sm:p-3.5 shadow-2xs hover:opacity-95 transition-opacity"
         >
           <div className="flex items-center gap-1.5">
             <div className="w-7 h-7 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
-              <Clock className="w-4 h-4" />
+              <HandCoins className="w-4 h-4" />
             </div>
             <span className="text-[11px] font-bold text-amber-950/80 dark:text-amber-200 leading-tight">
-              Pending Salary
+              Salary Advances
             </span>
           </div>
           <div className="mt-2 font-display tabular-nums text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
-            {formatINR(overviewStats.pendingSalary)}
+            {formatINR(overviewStats.activeAdvancesTotal)}
+          </div>
+          <div className="text-[10px] font-semibold text-amber-900/75 dark:text-amber-300/80 mt-0.5 truncate">
+            {overviewStats.activeAdvancesCount > 0
+              ? `${overviewStats.activeAdvancesCount} active advance${overviewStats.activeAdvancesCount === 1 ? '' : 's'}`
+              : 'No active advances'}
           </div>
         </button>
 
@@ -2789,6 +3351,16 @@ export const PayrollView: React.FC = () => {
                         <Calendar className="w-3 h-3 text-[#1A85FF] shrink-0" />
                         <span>{formatCompactPeriod(row.cycle.startDate, row.cycle.endDate)}</span>
                       </div>
+                      {(row.payroll ? row.payroll.advanceRecovery : row.previewRecord.advanceRecovery) > 0 && (
+                        <div className="text-[10px] font-bold text-amber-700 dark:text-amber-300 mt-0.5">
+                          Advance Deducted: −
+                          {formatINR(
+                            row.payroll
+                              ? row.payroll.advanceRecovery
+                              : row.previewRecord.advanceRecovery
+                          )}
+                        </div>
+                      )}
                       {rowPaySummary && (
                         <div className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 mt-0.5">
                           Paid {formatINR(rowPaySummary.totalPaid)} · Due{' '}

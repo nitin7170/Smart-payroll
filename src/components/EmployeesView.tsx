@@ -13,6 +13,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ClipboardPaste,
   Clock,
@@ -59,10 +60,12 @@ import {
   generateNextEmployeeCode,
   getCurrentEmployeePayrollCycle,
   getPayrollPeriodLabel,
+  getSelectableEmployeePayrollCycles,
   getTodayISO,
 } from '../utils/calculations';
 import {
   calculatePayrollWithBreakdown,
+  computeEmployeePreviousBalance,
   generateEmployeePayrollStatement,
 } from '../services/payrollService';
 import {
@@ -333,6 +336,7 @@ export const EmployeesView: React.FC = () => {
     leaves,
     payrolls,
     salaryPayments,
+    advances,
     settings,
     currentUserProfile,
     navigationIntent,
@@ -370,10 +374,18 @@ export const EmployeesView: React.FC = () => {
   // Selected Profile Screen (stored by ID so edits immediately reflect live DB state)
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [profileTab, setProfileTab] = useState<ProfileSubTab>('overview');
+  const [selectedPeriodKey, setSelectedPeriodKey] = useState<string | null>(null);
+  const [attendanceLogScope, setAttendanceLogScope] = useState<'period' | 'all'>('period');
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [markAttendanceOpen, setMarkAttendanceOpen] = useState(false);
   const [paymentModalPayroll, setPaymentModalPayroll] = useState<PayrollRecord | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+
+  // Reset selected pay period to current whenever switching to another employee
+  useEffect(() => {
+    setSelectedPeriodKey(null);
+    setAttendanceLogScope('period');
+  }, [selectedProfileId]);
 
   // Modals & Full-Page Registration Form state
   const [modalOpen, setModalOpen] = useState(false);
@@ -465,14 +477,45 @@ export const EmployeesView: React.FC = () => {
     });
   }, [employees, search, statusFilter, departmentFilter]);
 
-  // Live current-cycle Attendance & Payroll summary for selected Employee Profile
+  // Live selected-period Attendance & Payroll summary for selected Employee Profile
   const profileContext = useMemo(() => {
     if (!selectedProfile) return null;
-    const currentCycle = getCurrentEmployeePayrollCycle(
+    const availableCycles = getSelectableEmployeePayrollCycles(
       selectedProfile.joiningDate,
       settings,
-      todayISO
+      todayISO,
+      12
     );
+    const currentCycle =
+      availableCycles.find((c) => c.isCurrent) ||
+      availableCycles[availableCycles.length - 1] ||
+      getCurrentEmployeePayrollCycle(selectedProfile.joiningDate, settings, todayISO);
+
+    const matchedIdx = selectedPeriodKey
+      ? availableCycles.findIndex((c) => `${c.startDate}_${c.endDate}` === selectedPeriodKey)
+      : -1;
+    const currentIdx = availableCycles.findIndex(
+      (c) => c.startDate === currentCycle.startDate && c.endDate === currentCycle.endDate
+    );
+    const selectedCycleIndex =
+      matchedIdx >= 0 ? matchedIdx : currentIdx >= 0 ? currentIdx : availableCycles.length - 1;
+    const selectedCycle = availableCycles[selectedCycleIndex] || currentCycle;
+    const prevCycle = selectedCycleIndex > 0 ? availableCycles[selectedCycleIndex - 1] : null;
+    const nextCycle =
+      selectedCycleIndex >= 0 && selectedCycleIndex < availableCycles.length - 1
+        ? availableCycles[selectedCycleIndex + 1]
+        : null;
+    const isViewingCurrentCycle =
+      selectedCycle.startDate === currentCycle.startDate &&
+      selectedCycle.endDate === currentCycle.endDate;
+
+    const existingSelectedPayroll =
+      payrolls.find(
+        (p) =>
+          p.employeeId === selectedProfile.id &&
+          p.payrollStartDate === selectedCycle.startDate &&
+          p.payrollEndDate === selectedCycle.endDate
+      ) || null;
 
     const existingCurrentPayroll =
       payrolls.find(
@@ -482,27 +525,50 @@ export const EmployeesView: React.FC = () => {
           p.payrollEndDate === currentCycle.endDate
       ) || null;
 
+    const empAllAdvances = advances
+      .filter((a) => a.employeeId === selectedProfile.id)
+      .sort(
+        (a, b) =>
+          (b.advanceDate || '').localeCompare(a.advanceDate || '') ||
+          (b.clientUpdatedAt || 0) - (a.clientUpdatedAt || 0)
+      );
+    const empActiveAdvancesTotal =
+      Math.round(
+        empAllAdvances
+          .filter((a) => a.status === 'active' && a.outstandingBalance > 0)
+          .reduce((sum, a) => sum + a.outstandingBalance, 0) * 100
+      ) / 100;
+    const empTotalAdvancesGiven =
+      Math.round(empAllAdvances.reduce((sum, a) => sum + a.amount, 0) * 100) / 100;
+    const empTotalAdvancesRecovered =
+      Math.round(empAllAdvances.reduce((sum, a) => sum + a.recoveredAmount, 0) * 100) / 100;
+
     const liveCalc = calculatePayrollWithBreakdown({
       employee: selectedProfile,
-      payrollStartDate: currentCycle.startDate,
-      payrollEndDate: currentCycle.endDate,
-      cycleNumber: currentCycle.cycleNumber,
+      payrollStartDate: selectedCycle.startDate,
+      payrollEndDate: selectedCycle.endDate,
+      cycleNumber: selectedCycle.cycleNumber,
       attendanceRecords: attendance,
       approvedLeaves: leaves,
-      activeAdvances: [],
+      activeAdvances: advances,
       settings,
-      allowances: existingCurrentPayroll?.allowances ?? 0,
-      bonus: existingCurrentPayroll?.bonus ?? 0,
-      otherDeductions: existingCurrentPayroll?.otherDeductions ?? 0,
-      overrideAdvanceRecovery: 0,
+      allowances: existingSelectedPayroll?.allowances ?? 0,
+      bonus: existingSelectedPayroll?.bonus ?? 0,
+      otherDeductions: existingSelectedPayroll?.otherDeductions ?? 0,
+      overrideAdvanceRecovery: existingSelectedPayroll
+        ? existingSelectedPayroll.advanceRecovery
+        : undefined,
       referenceDateISO: todayISO,
-      adminEmails: existingCurrentPayroll?.adminEmails || [],
+      adminEmails: existingSelectedPayroll?.adminEmails || [],
     });
 
-    const summaryRecord = existingCurrentPayroll || liveCalc.record;
+    const summaryRecord = existingSelectedPayroll || liveCalc.record;
     const empAttendance = attendance
       .filter((a) => a.employeeId === selectedProfile.id)
       .sort((a, b) => b.date.localeCompare(a.date));
+    const periodAttendance = empAttendance.filter(
+      (a) => a.date >= selectedCycle.startDate && a.date <= selectedCycle.endDate
+    );
     const empPayrolls = payrolls
       .filter((p) => p.employeeId === selectedProfile.id)
       .sort((a, b) => (b.payrollStartDate || b.month).localeCompare(a.payrollStartDate || a.month));
@@ -510,6 +576,50 @@ export const EmployeesView: React.FC = () => {
       .filter((pm) => pm.employeeId === selectedProfile.id)
       .sort((a, b) => (b.paymentDate || '').localeCompare(a.paymentDate || '') || b.clientUpdatedAt - a.clientUpdatedAt);
 
+    // Selected-period Paid vs Pending summary
+    const selectedPaymentSummary = existingSelectedPayroll
+      ? getPayrollPaymentSummary(existingSelectedPayroll, empPayments)
+      : null;
+    const periodPaidSalary = Math.round((selectedPaymentSummary?.totalPaid ?? 0) * 100) / 100;
+    const periodExtraPaid = Math.round((selectedPaymentSummary?.extraPaidAmount ?? 0) * 100) / 100;
+    const periodPendingSalary = existingSelectedPayroll
+      ? existingSelectedPayroll.status === 'paid'
+        ? 0
+        : Math.round(Math.max(0, selectedPaymentSummary?.remainingBalance ?? 0) * 100) / 100
+      : Math.round(Math.max(0, summaryRecord.netSalary) * 100) / 100;
+    const periodTotalSalary =
+      Math.round(Math.max(periodPaidSalary + periodPendingSalary, summaryRecord.netSalary, 0) * 100) / 100;
+    const periodPaidProgressPct =
+      periodTotalSalary > 0
+        ? Math.min(100, Math.round((periodPaidSalary / periodTotalSalary) * 100))
+        : existingSelectedPayroll?.status === 'paid'
+        ? 100
+        : 0;
+    const periodLastPayment = selectedPaymentSummary?.activePayments[0] || null;
+    const periodStatusText = existingSelectedPayroll
+      ? getPayrollStatusLabel(existingSelectedPayroll.status)
+      : isViewingCurrentCycle
+      ? 'Current cycle (live accrual)'
+      : summaryRecord.netSalary > 0
+      ? 'Payroll not generated yet'
+      : 'No attendance logged in period';
+
+    // Previous Month Carry-Forward Balance (prior unpaid due +₹X or extra-paid credit −₹X)
+    const previousBalance = computeEmployeePreviousBalance({
+      employee: selectedProfile,
+      targetCycleStartDate: selectedCycle.startDate,
+      payrolls,
+      salaryPayments,
+      attendanceRecords: attendance,
+      approvedLeaves: leaves,
+      settings,
+      referenceDateISO: todayISO,
+    });
+    const totalPayableInclPrev =
+      Math.round((summaryRecord.netSalary - periodPaidSalary + previousBalance.totalBalance) * 100) /
+      100;
+
+    // Lifetime aggregates (used in Salary tab)
     let totalApprovedSalary = 0;
     let totalPaidSalary = 0;
     let totalOutstandingSalary = 0;
@@ -532,9 +642,29 @@ export const EmployeesView: React.FC = () => {
       }
     }
 
-    // Include current ungenerated cycle accrual in pending snapshot so new/active staff always show live pending amount
+    const currentCycleLiveNet = isViewingCurrentCycle
+      ? summaryRecord.netSalary
+      : calculatePayrollWithBreakdown({
+          employee: selectedProfile,
+          payrollStartDate: currentCycle.startDate,
+          payrollEndDate: currentCycle.endDate,
+          cycleNumber: currentCycle.cycleNumber,
+          attendanceRecords: attendance,
+          approvedLeaves: leaves,
+          activeAdvances: advances,
+          settings,
+          allowances: existingCurrentPayroll?.allowances ?? 0,
+          bonus: existingCurrentPayroll?.bonus ?? 0,
+          otherDeductions: existingCurrentPayroll?.otherDeductions ?? 0,
+          overrideAdvanceRecovery: existingCurrentPayroll
+            ? existingCurrentPayroll.advanceRecovery
+            : undefined,
+          referenceDateISO: todayISO,
+          adminEmails: existingCurrentPayroll?.adminEmails || [],
+        }).record.netSalary;
+
     const currentCycleUnbilledPending =
-      !existingCurrentPayroll && summaryRecord.netSalary > 0 ? summaryRecord.netSalary : 0;
+      !existingCurrentPayroll && currentCycleLiveNet > 0 ? currentCycleLiveNet : 0;
     const totalPendingToDate =
       Math.round((totalOutstandingSalary + currentCycleUnbilledPending) * 100) / 100;
     const totalPaidRounded = Math.round(totalPaidSalary * 100) / 100;
@@ -544,13 +674,33 @@ export const EmployeesView: React.FC = () => {
     const lastActivePayment = empPayments.find((pm) => pm.status !== 'reversed') || null;
 
     return {
+      availableCycles,
       currentCycle,
+      selectedCycle,
+      prevCycle,
+      nextCycle,
+      isViewingCurrentCycle,
       existingCurrentPayroll,
+      existingSelectedPayroll,
       summaryRecord,
       breakdown: liveCalc.breakdown,
       empAttendance,
+      periodAttendance,
       empPayrolls,
       empPayments,
+      empAllAdvances,
+      empActiveAdvancesTotal,
+      empTotalAdvancesGiven,
+      empTotalAdvancesRecovered,
+      periodPaidSalary,
+      periodExtraPaid,
+      periodPendingSalary,
+      periodTotalSalary,
+      periodPaidProgressPct,
+      periodLastPayment,
+      periodStatusText,
+      previousBalance,
+      totalPayableInclPrev,
       totalApprovedSalary: Math.round(totalApprovedSalary * 100) / 100,
       totalPaidSalary: totalPaidRounded,
       totalOutstandingSalary: Math.round(totalOutstandingSalary * 100) / 100,
@@ -562,7 +712,7 @@ export const EmployeesView: React.FC = () => {
       paidProgressPct,
       lastActivePayment,
     };
-  }, [selectedProfile, settings, todayISO, payrolls, salaryPayments, attendance, leaves]);
+  }, [selectedProfile, settings, todayISO, selectedPeriodKey, payrolls, salaryPayments, attendance, leaves, advances]);
 
   // Actions
   const openAddModal = () => {
@@ -829,16 +979,16 @@ export const EmployeesView: React.FC = () => {
 
   const handleProfilePrimaryPayrollAction = async () => {
     if (!selectedProfile || !profileContext || !canManagePayroll) return;
-    const { currentCycle, existingCurrentPayroll } = profileContext;
+    const { selectedCycle, existingSelectedPayroll } = profileContext;
 
-    if (!existingCurrentPayroll) {
+    if (!existingSelectedPayroll) {
       const outcome = generateEmployeePayrollStatement({
         employee: selectedProfile,
-        cycle: currentCycle,
+        cycle: selectedCycle,
         existingPayrolls: payrolls,
         attendanceRecords: attendance,
         approvedLeaves: leaves,
-        activeAdvances: [],
+        activeAdvances: advances,
         settings,
         adminEmails: getAdminEmailsList(),
       });
@@ -847,32 +997,42 @@ export const EmployeesView: React.FC = () => {
         return;
       }
       await savePayroll(outcome.record, true);
-      notify(`Generated Cycle #${currentCycle.cycleNumber} payroll for ${selectedProfile.fullName}.`);
+      notify(
+        `Generated payroll (${formatCompactPeriod(
+          selectedCycle.startDate,
+          selectedCycle.endDate
+        )}) for ${selectedProfile.fullName}.`
+      );
       return;
     }
 
-    if (isPayrollEditableStatus(existingCurrentPayroll.status)) {
+    if (isPayrollEditableStatus(existingSelectedPayroll.status)) {
       await savePayroll(
         {
-          ...existingCurrentPayroll,
+          ...existingSelectedPayroll,
           status: 'approved',
           approvedBy: currentUserProfile?.displayName || 'Admin',
           clientUpdatedAt: Date.now(),
         },
         false
       );
-      notify(`Approved payroll for ${selectedProfile.fullName}. Open in Payroll to mark as paid.`);
+      notify(
+        `Approved payroll (${formatCompactPeriod(
+          selectedCycle.startDate,
+          selectedCycle.endDate
+        )}) for ${selectedProfile.fullName}.`
+      );
       return;
     }
 
-    if (isPayrollApprovedForPayment(existingCurrentPayroll.status)) {
-      setPaymentModalPayroll(existingCurrentPayroll);
+    if (isPayrollApprovedForPayment(existingSelectedPayroll.status)) {
+      setPaymentModalPayroll(existingSelectedPayroll);
       return;
     }
 
     navigateTo('payroll', {
       payrollEmployeeId: selectedProfile.id,
-      payrollRecordId: existingCurrentPayroll.id,
+      payrollRecordId: existingSelectedPayroll.id,
     });
   };
 
@@ -2419,24 +2579,47 @@ export const EmployeesView: React.FC = () => {
   // ============================================================================
   if (selectedProfile && profileContext) {
     const {
+      availableCycles,
       currentCycle,
-      existingCurrentPayroll,
+      selectedCycle,
+      prevCycle,
+      nextCycle,
+      isViewingCurrentCycle,
+      existingSelectedPayroll,
       summaryRecord,
       empAttendance,
+      periodAttendance,
       empPayrolls,
-      totalPaidSalary,
-      totalPendingToDate,
-      includesCurrentUnbilledCycle,
-      paidCyclesCount,
-      pendingCyclesCount,
-      lifetimeTotal,
-      paidProgressPct,
-      lastActivePayment,
+      empAllAdvances,
+      empActiveAdvancesTotal,
+      empTotalAdvancesGiven,
+      empTotalAdvancesRecovered,
+      periodPaidSalary,
+      periodExtraPaid,
+      periodPendingSalary,
+      periodTotalSalary,
+      periodPaidProgressPct,
+      periodLastPayment,
+      periodStatusText,
+      previousBalance,
+      totalPayableInclPrev,
     } = profileContext;
 
     const tenure = formatTenureLabel(selectedProfile.joiningDate, todayISO);
     const totalOffAndHolidayCurrent = summaryRecord.weeklyOffDays + summaryRecord.holidayDays;
     const isExtraPaid = summaryRecord.netSalary < 0;
+    const selectedPeriodCompact = formatCompactPeriod(
+      selectedCycle.startDate,
+      selectedCycle.endDate
+    );
+    const selectedCycleKey = `${selectedCycle.startDate}_${selectedCycle.endDate}`;
+    const visibleAttendanceRows =
+      attendanceLogScope === 'period' ? periodAttendance : empAttendance;
+    const markAttendanceDefaultDate = isViewingCurrentCycle
+      ? todayISO
+      : selectedCycle.endDate < todayISO
+      ? selectedCycle.endDate
+      : selectedCycle.startDate;
 
     return (
       <div className="max-w-3xl mx-auto space-y-4 pb-6">
@@ -2710,22 +2893,113 @@ export const EmployeesView: React.FC = () => {
           </div>
         </div>
 
+        {/* Period Switcher Bar (Overview, Employment, Salary, Attendance) */}
+        {profileTab !== 'personal' && profileTab !== 'documents' && (
+          <div
+            className={`rounded-2xl border p-2.5 shadow-2xs flex items-center justify-between gap-2 transition-colors ${
+              isViewingCurrentCycle
+                ? 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800'
+                : 'bg-[#EEF6FF] dark:bg-blue-950/50 border-blue-200 dark:border-blue-800'
+            }`}
+          >
+            <button
+              type="button"
+              disabled={!prevCycle}
+              onClick={() =>
+                prevCycle && setSelectedPeriodKey(`${prevCycle.startDate}_${prevCycle.endDate}`)
+              }
+              className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-blue-100 hover:text-[#0062E6] disabled:opacity-35 flex items-center justify-center shrink-0 transition-colors active:scale-95"
+              title="Previous Pay Period"
+              aria-label="Previous Pay Period"
+            >
+              <ChevronLeft className="w-4 h-4 stroke-[2.5]" />
+            </button>
+
+            <div className="flex-1 min-w-0 flex items-center justify-center gap-1.5">
+              <div className="relative flex-1 max-w-[260px] min-w-0">
+                <select
+                  aria-label="Select employee pay period"
+                  value={selectedCycleKey}
+                  onChange={(e) => {
+                    const nextKey = e.target.value;
+                    setSelectedPeriodKey(
+                      nextKey === `${currentCycle.startDate}_${currentCycle.endDate}`
+                        ? null
+                        : nextKey
+                    );
+                  }}
+                  className="w-full appearance-none pl-3 pr-7 py-1.5 rounded-xl bg-transparent font-display font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white text-center cursor-pointer outline-none focus:ring-2 focus:ring-blue-500/30 truncate"
+                >
+                  {[...availableCycles].reverse().map((cycle) => {
+                    const key = `${cycle.startDate}_${cycle.endDate}`;
+                    const isCur =
+                      cycle.startDate === currentCycle.startDate &&
+                      cycle.endDate === currentCycle.endDate;
+                    return (
+                      <option key={key} value={key} className="text-slate-900 bg-white">
+                        {formatCompactPeriod(cycle.startDate, cycle.endDate)}
+                        {` ${cycle.endDate.slice(0, 4)}`}
+                        {isCur ? ' (Current)' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+              </div>
+
+              {!isViewingCurrentCycle && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedPeriodKey(null)}
+                  className="px-2.5 py-1 rounded-full bg-[#0062E6] text-white text-[10px] font-bold whitespace-nowrap shrink-0 hover:bg-blue-700 active:scale-95 transition-all"
+                >
+                  Current
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={!nextCycle}
+              onClick={() =>
+                nextCycle &&
+                setSelectedPeriodKey(
+                  nextCycle.startDate === currentCycle.startDate &&
+                    nextCycle.endDate === currentCycle.endDate
+                    ? null
+                    : `${nextCycle.startDate}_${nextCycle.endDate}`
+                )
+              }
+              className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-blue-100 hover:text-[#0062E6] disabled:opacity-35 flex items-center justify-center shrink-0 transition-colors active:scale-95"
+              title="Next Pay Period"
+              aria-label="Next Pay Period"
+            >
+              <ChevronRight className="w-4 h-4 stroke-[2.5]" />
+            </button>
+          </div>
+        )}
+
         {/* ============================================================ */}
-        {/* PROFILE TAB 1: OVERVIEW (With Lifetime Paid vs Pending Card) */}
+        {/* PROFILE TAB 1: OVERVIEW (Selected Period Financial & Work)   */}
         {/* ============================================================ */}
         {profileTab === 'overview' && (
           <div className="space-y-4">
-            {/* FINANCIAL SNAPSHOT CARD: Total Salary Paid to Date vs Total Pending */}
+            {/* FINANCIAL SNAPSHOT CARD: Selected Period Paid vs Pending */}
             <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-[0_4px_16px_rgba(15,23,42,0.05)] space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-display font-extrabold text-slate-900 dark:text-white">
-                  <Receipt className="w-4 h-4 text-[#16A34A]" />
-                  <span>Salary Paid vs Pending</span>
+                <div className="flex items-center gap-2 text-sm font-display font-extrabold text-slate-900 dark:text-white min-w-0">
+                  <Receipt className="w-4 h-4 text-[#16A34A] shrink-0" />
+                  <span className="truncate">Salary Paid vs Pending</span>
+                  {!isViewingCurrentCycle && (
+                    <span className="px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/70 text-[#0062E6] dark:text-sky-300 text-[10px] font-bold shrink-0">
+                      {selectedPeriodCompact}
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
                   onClick={() => setProfileTab('salary')}
-                  className="inline-flex items-center gap-0.5 text-xs font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
+                  className="inline-flex items-center gap-0.5 text-xs font-bold text-[#0062E6] dark:text-sky-400 hover:underline shrink-0"
                 >
                   <span>Payment History</span>
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -2736,27 +3010,29 @@ export const EmployeesView: React.FC = () => {
                 <div className="rounded-2xl bg-gradient-to-br from-[#E2FDE9] to-[#CBF6D9] dark:from-emerald-950/60 dark:to-emerald-900/40 border border-emerald-200/70 dark:border-emerald-800/70 p-3">
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-[11px] font-bold text-emerald-950/80 dark:text-emerald-200">
-                      Total Paid to Date
+                      {isViewingCurrentCycle ? 'Paid (This Period)' : 'Paid (Selected)'}
                     </span>
                     <div className="w-6 h-6 rounded-full bg-[#16A34A] text-white flex items-center justify-center shrink-0">
                       <Check className="w-3.5 h-3.5 stroke-[2.8]" />
                     </div>
                   </div>
                   <div className="font-display tabular-nums text-xl sm:text-2xl font-extrabold text-emerald-950 dark:text-white mt-1 leading-tight truncate">
-                    {formatINR(totalPaidSalary)}
+                    {formatINR(periodPaidSalary)}
                   </div>
                   <div className="text-[10px] font-semibold text-emerald-900/75 dark:text-emerald-300/80 mt-0.5 truncate">
-                    {lastActivePayment
-                      ? `Last paid ${formatDateDDMMYYYY(lastActivePayment.paymentDate)}`
-                      : paidCyclesCount > 0
-                      ? `${paidCyclesCount} cycle${paidCyclesCount === 1 ? '' : 's'} settled`
-                      : 'No payouts recorded yet'}
+                    {periodLastPayment
+                      ? `Paid on ${formatDateDDMMYYYY(periodLastPayment.paymentDate)}`
+                      : existingSelectedPayroll?.status === 'paid'
+                      ? 'Cycle settled'
+                      : 'No payouts in this period'}
                   </div>
                 </div>
 
                 <div
                   className={`rounded-2xl border p-3 ${
-                    totalPendingToDate > 0
+                    periodExtraPaid > 0
+                      ? 'bg-gradient-to-br from-[#FFE8EE] to-[#FFD2DE] dark:from-rose-950/60 dark:to-rose-900/40 border-rose-200/80 dark:border-rose-800/70'
+                      : periodPendingSalary > 0
                       ? 'bg-gradient-to-br from-[#FFF5CC] to-[#FFE699] dark:from-amber-950/60 dark:to-amber-900/40 border-amber-200/70 dark:border-amber-800/70'
                       : 'bg-gradient-to-br from-[#E6F3FF] to-[#D1EAFF] dark:from-sky-950/60 dark:to-sky-900/40 border-sky-200/70 dark:border-sky-800/70'
                   }`}
@@ -2764,36 +3040,52 @@ export const EmployeesView: React.FC = () => {
                   <div className="flex items-center justify-between gap-1">
                     <span
                       className={`text-[11px] font-bold ${
-                        totalPendingToDate > 0
+                        periodExtraPaid > 0
+                          ? 'text-rose-950/85 dark:text-rose-200'
+                          : periodPendingSalary > 0
                           ? 'text-amber-950/85 dark:text-amber-200'
                           : 'text-sky-950/85 dark:text-sky-200'
                       }`}
                     >
-                      Total Pending
+                      {periodExtraPaid > 0
+                        ? 'Extra Paid (Credit)'
+                        : isViewingCurrentCycle
+                        ? 'Pending (This Period)'
+                        : 'Pending (Selected)'}
                     </span>
                     <div
                       className={`w-6 h-6 rounded-full text-white flex items-center justify-center shrink-0 ${
-                        totalPendingToDate > 0 ? 'bg-amber-500' : 'bg-[#0062E6]'
+                        periodExtraPaid > 0
+                          ? 'bg-rose-500'
+                          : periodPendingSalary > 0
+                          ? 'bg-amber-500'
+                          : 'bg-[#0062E6]'
                       }`}
                     >
                       <Clock className="w-3.5 h-3.5 stroke-[2.6]" />
                     </div>
                   </div>
                   <div className="font-display tabular-nums text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white mt-1 leading-tight truncate">
-                    {formatINR(totalPendingToDate)}
+                    {periodExtraPaid > 0
+                      ? formatINR(periodExtraPaid)
+                      : formatINR(periodPendingSalary)}
                   </div>
                   <div
                     className={`text-[10px] font-semibold mt-0.5 truncate ${
-                      totalPendingToDate > 0
+                      periodExtraPaid > 0
+                        ? 'text-rose-800/85 dark:text-rose-300/85'
+                        : periodPendingSalary > 0
                         ? 'text-amber-900/80 dark:text-amber-300/85'
                         : 'text-sky-900/75 dark:text-sky-300/85'
                     }`}
                   >
-                    {totalPendingToDate > 0
-                      ? `${pendingCyclesCount} cycle${pendingCyclesCount === 1 ? '' : 's'} due${
-                          includesCurrentUnbilledCycle ? ' (incl. current)' : ''
-                        }`
-                      : 'All salary dues settled'}
+                    {periodExtraPaid > 0
+                      ? 'Carries forward as credit to next month'
+                      : periodPendingSalary > 0
+                      ? periodStatusText
+                      : existingSelectedPayroll?.status === 'paid'
+                      ? 'Period salary settled'
+                      : periodStatusText}
                   </div>
                 </div>
               </div>
@@ -2803,22 +3095,108 @@ export const EmployeesView: React.FC = () => {
                 <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all duration-300 ${
-                      paidProgressPct >= 100
+                      periodPaidProgressPct >= 100
                         ? 'bg-[#16A34A]'
-                        : paidProgressPct > 0
+                        : periodPaidProgressPct > 0
                         ? 'bg-gradient-to-r from-[#16A34A] to-[#1A85FF]'
                         : 'bg-amber-400'
                     }`}
-                    style={{ width: `${paidProgressPct}%` }}
+                    style={{ width: `${periodPaidProgressPct}%` }}
                   />
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                  <span>{paidProgressPct}% paid to date</span>
+                  <span>
+                    {periodPaidProgressPct}% paid · {selectedPeriodCompact}
+                  </span>
                   <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
-                    Total: {formatINR(lifetimeTotal)}
+                    Total: {formatINR(periodTotalSalary)}
                   </span>
                 </div>
               </div>
+
+              {/* Previous Month Balance (Carry-Forward) Strip */}
+              {previousBalance.totalBalance !== 0 && (
+                <div
+                  className={`rounded-2xl border p-3 space-y-2 text-xs ${
+                    previousBalance.totalBalance > 0
+                      ? 'bg-amber-50/90 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/80'
+                      : 'bg-emerald-50/90 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/80'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div
+                        className={`font-display font-extrabold ${
+                          previousBalance.totalBalance > 0
+                            ? 'text-amber-950 dark:text-amber-200'
+                            : 'text-emerald-950 dark:text-emerald-200'
+                        }`}
+                      >
+                        {previousBalance.totalBalance > 0
+                          ? 'Previous Month Balance (Due)'
+                          : 'Previous Month Balance (Extra Paid)'}
+                      </div>
+                      <div className="text-[10px] text-slate-600 dark:text-slate-300">
+                        Tap a period below to inspect earlier months
+                      </div>
+                    </div>
+                    <span
+                      className={`font-display tabular-nums text-sm font-extrabold shrink-0 ${
+                        previousBalance.totalBalance > 0
+                          ? 'text-amber-800 dark:text-amber-300'
+                          : 'text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {previousBalance.totalBalance > 0
+                        ? `+${formatINR(previousBalance.totalBalance)}`
+                        : `−${formatINR(Math.abs(previousBalance.totalBalance))}`}
+                    </span>
+                  </div>
+
+                  {previousBalance.items.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {previousBalance.items.map((item) => (
+                        <button
+                          key={`${item.startDate}_${item.endDate}`}
+                          type="button"
+                          onClick={() =>
+                            setSelectedPeriodKey(`${item.startDate}_${item.endDate}`)
+                          }
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold border transition hover:opacity-85 ${
+                            item.balance > 0
+                              ? 'bg-white/85 dark:bg-amber-900/40 border-amber-200 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                              : 'bg-white/85 dark:bg-emerald-900/40 border-emerald-200 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200'
+                          }`}
+                        >
+                          <span>{item.periodLabel}:</span>
+                          <span className="font-mono">
+                            {item.balance > 0
+                              ? `+${formatINR(item.balance)}`
+                              : `−${formatINR(Math.abs(item.balance))}`}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="pt-1.5 border-t border-slate-200/70 dark:border-slate-700/60 flex items-center justify-between">
+                    <span className="font-bold text-slate-700 dark:text-slate-200">
+                      Total Payable (incl. Prev. Balance)
+                    </span>
+                    <span
+                      className={`font-display tabular-nums text-sm font-extrabold ${
+                        totalPayableInclPrev < 0
+                          ? 'text-rose-700 dark:text-rose-300'
+                          : 'text-[#0052CC] dark:text-sky-300'
+                      }`}
+                    >
+                      {totalPayableInclPrev < 0
+                        ? `Credit ${formatINR(Math.abs(totalPayableInclPrev))}`
+                        : formatINR(totalPayableInclPrev)}
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 2×2 Info Grid */}
@@ -2871,33 +3249,77 @@ export const EmployeesView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-2xl p-3 shadow-2xs flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-[#DFFCE8] dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-300 flex items-center justify-center shrink-0">
+              {/* Interactive Pay Period Tile — tap to switch directly to previous/next month */}
+              <div
+                className={`relative rounded-2xl p-3 shadow-2xs border flex items-center gap-2.5 transition-colors ${
+                  isViewingCurrentCycle
+                    ? 'bg-white dark:bg-slate-900 border-emerald-200/80 dark:border-emerald-800/70 hover:border-emerald-400'
+                    : 'bg-[#EEF6FF] dark:bg-blue-950/60 border-blue-300 dark:border-blue-700'
+                }`}
+              >
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    isViewingCurrentCycle
+                      ? 'bg-[#DFFCE8] dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-300'
+                      : 'bg-blue-100 dark:bg-blue-900/70 text-[#0062E6] dark:text-sky-300'
+                  }`}
+                >
                   <CalendarCheck className="w-4 h-4" />
                 </div>
-                <div className="min-w-0">
-                  <div className="font-display text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                    {formatCompactPeriod(currentCycle.startDate, currentCycle.endDate)}
+                <div className="min-w-0 flex-1">
+                  <div className="relative flex items-center">
+                    <select
+                      aria-label="Change pay period"
+                      value={selectedCycleKey}
+                      onChange={(e) => {
+                        const nextKey = e.target.value;
+                        setSelectedPeriodKey(
+                          nextKey === `${currentCycle.startDate}_${currentCycle.endDate}`
+                            ? null
+                            : nextKey
+                        );
+                      }}
+                      className="w-full appearance-none bg-transparent font-display text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white pr-4 cursor-pointer outline-none truncate"
+                    >
+                      {[...availableCycles].reverse().map((cycle) => {
+                        const key = `${cycle.startDate}_${cycle.endDate}`;
+                        const isCur =
+                          cycle.startDate === currentCycle.startDate &&
+                          cycle.endDate === currentCycle.endDate;
+                        return (
+                          <option key={key} value={key} className="text-slate-900 bg-white">
+                            {formatCompactPeriod(cycle.startDate, cycle.endDate)}
+                            {isCur ? ' (Current)' : ` ${cycle.endDate.slice(0, 4)}`}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-0 top-1/2 -translate-y-1/2" />
                   </div>
-                  <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    Current Pay Period
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                    {isViewingCurrentCycle ? 'Current Pay Period · Tap to change' : 'Selected Pay Period'}
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Attendance (Current Period) Card */}
+            {/* Attendance (Selected Period) Card */}
             <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-[0_4px_16px_rgba(15,23,42,0.05)] space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-display font-extrabold text-slate-900 dark:text-white">
-                  <Calendar className="w-4 h-4 text-[#1A85FF]" />
+                <div className="flex items-center gap-2 text-sm font-display font-extrabold text-slate-900 dark:text-white min-w-0">
+                  <Calendar className="w-4 h-4 text-[#1A85FF] shrink-0" />
                   <span>Attendance</span>
-                  <span className="text-xs font-medium text-slate-400">(Current Period)</span>
+                  <span className="text-xs font-medium text-slate-400 truncate">
+                    ({isViewingCurrentCycle ? 'Current Period' : selectedPeriodCompact})
+                  </span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setProfileTab('attendance')}
-                  className="inline-flex items-center gap-0.5 text-xs font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
+                  onClick={() => {
+                    setAttendanceLogScope('period');
+                    setProfileTab('attendance');
+                  }}
+                  className="inline-flex items-center gap-0.5 text-xs font-bold text-[#0062E6] dark:text-sky-400 hover:underline shrink-0"
                 >
                   <span>View Details</span>
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -2955,18 +3377,20 @@ export const EmployeesView: React.FC = () => {
               </div>
             </div>
 
-            {/* Payroll Summary (Current Period) Card */}
+            {/* Payroll Summary (Selected Period) Card */}
             <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-[0_4px_16px_rgba(15,23,42,0.05)] space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-display font-extrabold text-slate-900 dark:text-white">
-                  <Wallet className="w-4 h-4 text-[#1A85FF]" />
+                <div className="flex items-center gap-2 text-sm font-display font-extrabold text-slate-900 dark:text-white min-w-0">
+                  <Wallet className="w-4 h-4 text-[#1A85FF] shrink-0" />
                   <span>Payroll Summary</span>
-                  <span className="text-xs font-medium text-slate-400">(Current Period)</span>
+                  <span className="text-xs font-medium text-slate-400 truncate">
+                    ({isViewingCurrentCycle ? 'Current Period' : selectedPeriodCompact})
+                  </span>
                 </div>
                 <button
                   type="button"
-                  onClick={() => navigateTo('payroll')}
-                  className="inline-flex items-center gap-0.5 text-xs font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
+                  onClick={() => navigateTo('payroll', { payrollEmployeeId: selectedProfile.id })}
+                  className="inline-flex items-center gap-0.5 text-xs font-bold text-[#0062E6] dark:text-sky-400 hover:underline shrink-0"
                 >
                   <span>View Details</span>
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -3040,6 +3464,28 @@ export const EmployeesView: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              {(summaryRecord.advanceRecovery > 0 || empActiveAdvancesTotal > 0) && (
+                <button
+                  type="button"
+                  onClick={() => navigateTo('advances')}
+                  className="w-full rounded-2xl bg-[#FFF6D6] dark:bg-amber-950/45 border border-amber-200/80 dark:border-amber-800/70 px-3 py-2 flex items-center justify-between gap-2 text-xs hover:opacity-95 transition-opacity"
+                >
+                  <span className="inline-flex items-center gap-1.5 font-bold text-amber-950 dark:text-amber-200 truncate">
+                    <HandCoins className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                    <span className="truncate">
+                      {summaryRecord.advanceRecovery > 0
+                        ? `Advance Deducted: −${formatINR(summaryRecord.advanceRecovery)}`
+                        : 'Active Salary Advance'}
+                    </span>
+                  </span>
+                  <span className="font-mono font-extrabold text-amber-800 dark:text-amber-300 shrink-0">
+                    {empActiveAdvancesTotal > 0
+                      ? `Bal: ${formatINR(empActiveAdvancesTotal)}`
+                      : 'View →'}
+                  </span>
+                </button>
+              )}
             </div>
 
             {/* Bottom 2 Action Buttons: Generate Payslip | Approve Payroll */}
@@ -3061,11 +3507,11 @@ export const EmployeesView: React.FC = () => {
                 >
                   <Check className="w-4 h-4 stroke-[2.8] shrink-0" />
                   <span>
-                    {!existingCurrentPayroll
+                    {!existingSelectedPayroll
                       ? 'Generate Payroll'
-                      : isPayrollEditableStatus(existingCurrentPayroll.status)
+                      : isPayrollEditableStatus(existingSelectedPayroll.status)
                       ? 'Approve Payroll'
-                      : isPayrollApprovedForPayment(existingCurrentPayroll.status)
+                      : isPayrollApprovedForPayment(existingSelectedPayroll.status)
                       ? 'Mark Salary as Paid'
                       : 'View Paid Payroll'}
                   </span>
@@ -3207,10 +3653,12 @@ export const EmployeesView: React.FC = () => {
               </div>
               <div className="col-span-2 p-3.5 rounded-2xl bg-[#E8F3FF] dark:bg-blue-950/50 border border-sky-200/70 dark:border-sky-800">
                 <div className="text-[11px] font-bold text-[#0F3D8A] dark:text-sky-300">
-                  Individual Joining-Date Payroll Cycle (Cycle #{currentCycle.cycleNumber})
+                  {isViewingCurrentCycle
+                    ? `Current Payroll Cycle (Cycle #${selectedCycle.cycleNumber})`
+                    : `Selected Payroll Period (${selectedPeriodCompact})`}
                 </div>
                 <div className="font-mono font-bold text-slate-900 dark:text-white mt-1">
-                  {currentCycle.shortLabel} · Due: {formatDateDDMMYYYY(currentCycle.dueDate)}
+                  {selectedCycle.shortLabel} · Due: {formatDateDDMMYYYY(selectedCycle.dueDate)}
                 </div>
               </div>
             </div>
@@ -3222,34 +3670,64 @@ export const EmployeesView: React.FC = () => {
         {/* ============================================================ */}
         {profileTab === 'salary' && (
           <div className="space-y-4">
-            {/* Compensation + Payment Summary Cards */}
+            {/* Selected Period Salary Snapshot */}
             <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-xs space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-display font-extrabold text-sm text-slate-900 dark:text-white">
+                  {isViewingCurrentCycle
+                    ? 'Current Period Summary'
+                    : `Period Summary (${selectedPeriodCompact})`}
+                </span>
+                <span className="px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-[#0062E6] dark:text-sky-300 text-[10px] font-bold">
+                  {periodStatusText}
+                </span>
+              </div>
               <div className="grid grid-cols-3 gap-2">
                 <div className="p-3 rounded-2xl bg-[#E4F3FF] dark:bg-sky-950/40">
                   <div className="text-[10px] font-bold text-sky-800 dark:text-sky-300">
-                    Approved
+                    Net Salary
                   </div>
                   <div className="font-display tabular-nums text-sm font-extrabold text-slate-900 dark:text-white mt-1 truncate">
-                    {formatINR(profileContext.totalApprovedSalary)}
+                    {formatINR(summaryRecord.netSalary)}
                   </div>
                 </div>
                 <div className="p-3 rounded-2xl bg-[#E5FAEC] dark:bg-emerald-950/40">
                   <div className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
-                    Paid Total
+                    Paid
                   </div>
                   <div className="font-display tabular-nums text-sm font-extrabold text-emerald-700 dark:text-emerald-300 mt-1 truncate">
-                    {formatINR(profileContext.totalPaidSalary)}
+                    {formatINR(periodPaidSalary)}
                   </div>
                 </div>
                 <div className="p-3 rounded-2xl bg-[#FFF3CC] dark:bg-amber-950/40">
                   <div className="text-[10px] font-bold text-amber-800 dark:text-amber-300">
-                    Outstanding
+                    Pending
                   </div>
                   <div className="font-display tabular-nums text-sm font-extrabold text-amber-800 dark:text-amber-200 mt-1 truncate">
-                    {formatINR(profileContext.totalOutstandingSalary)}
+                    {formatINR(periodPendingSalary)}
                   </div>
                 </div>
               </div>
+
+              {previousBalance.totalBalance !== 0 && (
+                <div
+                  className={`rounded-2xl border p-2.5 flex items-center justify-between gap-2 text-xs ${
+                    previousBalance.totalBalance > 0
+                      ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-200'
+                      : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-950 dark:text-emerald-200'
+                  }`}
+                >
+                  <span className="font-bold">
+                    Previous Month Balance (
+                    {previousBalance.totalBalance > 0 ? 'Due' : 'Extra Paid Credit'})
+                  </span>
+                  <span className="font-mono font-extrabold">
+                    {previousBalance.totalBalance > 0
+                      ? `+${formatINR(previousBalance.totalBalance)}`
+                      : `−${formatINR(Math.abs(previousBalance.totalBalance))}`}
+                  </span>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
                 <div className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/60">
@@ -3259,12 +3737,144 @@ export const EmployeesView: React.FC = () => {
                   </span>
                 </div>
                 <div className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/60">
-                  <span className="text-[11px] text-slate-500">OT Rate</span>
+                  <span className="text-[11px] text-slate-500">
+                    {summaryRecord.advanceRecovery > 0 ? 'Advance Ded.' : 'OT Rate'}
+                  </span>
                   <span className="font-mono font-bold text-slate-900 dark:text-white">
-                    {formatINR(selectedProfile.overtimeRatePerHour)}/hr
+                    {summaryRecord.advanceRecovery > 0
+                      ? `−${formatINR(summaryRecord.advanceRecovery)}`
+                      : `${formatINR(selectedProfile.overtimeRatePerHour)}/hr`}
                   </span>
                 </div>
               </div>
+            </div>
+
+            {/* Datewise Salary Advances Given Card */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-xs space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-6 h-6 rounded-full bg-amber-500 text-white flex items-center justify-center shrink-0">
+                    <HandCoins className="w-3.5 h-3.5" />
+                  </div>
+                  <h3 className="font-display font-extrabold text-sm text-slate-900 dark:text-white truncate">
+                    Salary Advances Given ({empAllAdvances.length})
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('advances')}
+                  className="text-xs font-bold text-amber-700 dark:text-amber-300 hover:underline shrink-0"
+                >
+                  {canManagePayroll ? '+ Pay Advance →' : 'View All →'}
+                </button>
+              </div>
+
+              {empAllAdvances.length === 0 ? (
+                <p className="text-xs text-slate-500 py-3 text-center">
+                  No salary advances recorded for this employee.
+                </p>
+              ) : (
+                <>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="p-2.5 rounded-2xl bg-[#FFF6CC] dark:bg-amber-950/40">
+                      <div className="text-[10px] font-bold text-amber-900/80 dark:text-amber-300">
+                        Total Given
+                      </div>
+                      <div className="font-display tabular-nums text-sm font-extrabold text-slate-900 dark:text-white mt-0.5 truncate">
+                        {formatINR(empTotalAdvancesGiven)}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-2xl bg-[#E2FDE9] dark:bg-emerald-950/40">
+                      <div className="text-[10px] font-bold text-emerald-900/80 dark:text-emerald-300">
+                        Recovered
+                      </div>
+                      <div className="font-display tabular-nums text-sm font-extrabold text-emerald-700 dark:text-emerald-300 mt-0.5 truncate">
+                        {formatINR(empTotalAdvancesRecovered)}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-2xl bg-[#FFE8EE] dark:bg-rose-950/40">
+                      <div className="text-[10px] font-bold text-rose-900/80 dark:text-rose-300">
+                        Outstanding
+                      </div>
+                      <div className="font-display tabular-nums text-sm font-extrabold text-rose-700 dark:text-rose-300 mt-0.5 truncate">
+                        {formatINR(empActiveAdvancesTotal)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    {empAllAdvances.map((adv) => {
+                      const inSelectedPeriod =
+                        adv.advanceDate >= selectedCycle.startDate &&
+                        adv.advanceDate <= selectedCycle.endDate;
+                      const isActiveAdv = adv.status === 'active' && adv.outstandingBalance > 0;
+                      return (
+                        <div
+                          key={adv.id}
+                          className={`rounded-2xl border px-3 py-2.5 space-y-1 ${
+                            isActiveAdv
+                              ? 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200/80 dark:border-amber-800/60'
+                              : 'bg-slate-50/80 dark:bg-slate-800/50 border-slate-100 dark:border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="inline-flex items-center gap-1 font-bold text-slate-900 dark:text-white">
+                                  <Calendar className="w-3 h-3 text-amber-600 shrink-0" />
+                                  <span>{formatShortDate(adv.advanceDate)}</span>
+                                </span>
+                                {inSelectedPeriod && (
+                                  <span className="px-1.5 py-0.2 rounded-md bg-blue-100 dark:bg-blue-950/70 text-[#0052CC] dark:text-sky-300 text-[10px] font-bold">
+                                    Selected Period
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-1.5 py-0.2 rounded-md text-[10px] font-bold ${
+                                    isActiveAdv
+                                      ? 'bg-amber-200/80 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200'
+                                      : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                                  }`}
+                                >
+                                  {isActiveAdv ? 'Active' : 'Settled'}
+                                </span>
+                              </div>
+                              {adv.reason && (
+                                <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 break-words">
+                                  {adv.reason}
+                                </div>
+                              )}
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="font-display tabular-nums text-sm font-extrabold text-slate-900 dark:text-white">
+                                {formatINR(adv.amount)}
+                              </div>
+                              <div className="text-[10px] font-semibold text-slate-500">Given</div>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between pt-1 border-t border-slate-200/60 dark:border-slate-700/60 text-[11px]">
+                            <span className="text-slate-600 dark:text-slate-300">
+                              Recovered:{' '}
+                              <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                                {formatINR(adv.recoveredAmount)}
+                              </span>
+                            </span>
+                            <span
+                              className={`font-mono font-bold ${
+                                isActiveAdv
+                                  ? 'text-rose-700 dark:text-rose-300'
+                                  : 'text-emerald-700 dark:text-emerald-300'
+                              }`}
+                            >
+                              {isActiveAdv ? `Bal: ${formatINR(adv.outstandingBalance)}` : 'Bal: ₹0'}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Salary Periods & Payment Breakdown */}
@@ -3305,10 +3915,18 @@ export const EmployeesView: React.FC = () => {
                         ? 'bg-[#FFF1C2] text-[#B45309]'
                         : 'bg-slate-100 text-slate-700';
 
+                    const isSelectedRow =
+                      p.payrollStartDate === selectedCycle.startDate &&
+                      p.payrollEndDate === selectedCycle.endDate;
+
                     return (
                       <div
                         key={p.id}
-                        className="rounded-2xl border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-3.5 space-y-2.5 text-xs"
+                        className={`rounded-2xl border p-3.5 space-y-2.5 text-xs ${
+                          isSelectedRow
+                            ? 'border-blue-400 dark:border-blue-600 bg-blue-50/50 dark:bg-blue-950/30 ring-1 ring-blue-300/60'
+                            : 'border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50'
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
@@ -3446,14 +4064,21 @@ export const EmployeesView: React.FC = () => {
         )}
 
         {/* ============================================================ */}
-        {/* PROFILE TAB 5: ATTENDANCE LOGS                               */}
+        {/* PROFILE TAB 5: ATTENDANCE LOGS (Filtered to Selected Period) */}
         {/* ============================================================ */}
         {profileTab === 'attendance' && (
           <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-xs space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-display font-extrabold text-sm text-slate-900 dark:text-white">
-                Attendance History ({empAttendance.length})
-              </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="font-display font-extrabold text-sm text-slate-900 dark:text-white">
+                  Attendance Logs ({visibleAttendanceRows.length})
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {attendanceLogScope === 'period'
+                    ? `Showing ${selectedPeriodCompact}`
+                    : 'Showing all recorded attendance'}
+                </p>
+              </div>
               <div className="flex items-center gap-2">
                 {can('manage_attendance') && (
                   <button
@@ -3467,20 +4092,49 @@ export const EmployeesView: React.FC = () => {
                 )}
                 <button
                   type="button"
-                  onClick={() => navigateTo('attendance')}
+                  onClick={() => navigateTo('attendance', { attendanceDate: markAttendanceDefaultDate })}
                   className="text-xs font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
                 >
                   All Staff →
                 </button>
               </div>
             </div>
-            {empAttendance.length === 0 ? (
+
+            {/* Period vs All History Quick Toggle */}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setAttendanceLogScope('period')}
+                className={`px-3 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                  attendanceLogScope === 'period'
+                    ? 'bg-[#0062E6] text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {selectedPeriodCompact} ({periodAttendance.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAttendanceLogScope('all')}
+                className={`px-3 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                  attendanceLogScope === 'all'
+                    ? 'bg-[#0062E6] text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                All History ({empAttendance.length})
+              </button>
+            </div>
+
+            {visibleAttendanceRows.length === 0 ? (
               <p className="text-xs text-slate-500 py-6 text-center">
-                No attendance logs recorded yet for this employee.
+                {attendanceLogScope === 'period'
+                  ? `No attendance logs recorded for ${selectedPeriodCompact}.`
+                  : 'No attendance logs recorded yet for this employee.'}
               </p>
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                {empAttendance.slice(0, 60).map((a) => (
+                {visibleAttendanceRows.slice(0, 60).map((a) => (
                   <div key={a.id} className="py-2.5 flex items-center justify-between gap-3">
                     <div>
                       <div className="font-mono font-bold text-slate-900 dark:text-white">
@@ -3500,6 +4154,8 @@ export const EmployeesView: React.FC = () => {
                             ? 'bg-[#FFE4EA] text-rose-700'
                             : a.status === 'half_day'
                             ? 'bg-[#FFF4CC] text-amber-800'
+                            : a.status === 'medical_leave'
+                            ? 'bg-[#DFFAF5] text-teal-700'
                             : 'bg-[#EFE5FF] text-purple-700'
                         }`}
                       >
@@ -3675,7 +4331,7 @@ export const EmployeesView: React.FC = () => {
           <IndividualAttendanceModal
             initialEmployee={selectedProfile}
             lockEmployee
-            initialDate={getTodayISO()}
+            initialDate={markAttendanceDefaultDate}
             onClose={() => setMarkAttendanceOpen(false)}
           />
         )}
