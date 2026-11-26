@@ -178,7 +178,7 @@ interface AppContextValue {
   notify: (message: string, type?: ToastMessage['type']) => void;
   dismissToast: (id: string) => void;
   refreshFromLocal: () => Promise<void>;
-  syncNow: () => Promise<void>;
+  syncNow: (options?: { silent?: boolean }) => Promise<void>;
   handleResolveConflict: (conflictId: string, resolution: 'keep_local' | 'accept_cloud') => Promise<void>;
   saveSettings: (updated: BusinessSettings) => Promise<void>;
   saveEmployee: (emp: Employee, isNew?: boolean) => Promise<void>;
@@ -275,6 +275,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const syncInFlight = useRef(false);
+  const lastSyncFinishedAtRef = useRef(0);
 
   const notify = useCallback((message: string, type: ToastMessage['type'] = 'success') => {
     const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -377,30 +378,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setConflicts(confs.filter((c) => !c.resolved));
   }, []);
 
-  const syncNow = useCallback(async () => {
-    if (syncInFlight.current || !navigator.onLine || !auth.currentUser) return;
-    syncInFlight.current = true;
-    setIsSyncing(true);
-    try {
-      const pushRes = await flushSyncQueue();
-      const pulledCount = await pullCloudToLocal(role);
-      await refreshFromLocal();
-      setLastSyncedAt(Date.now());
-      if (pushRes.conflicts > 0) {
-        notify(
-          `${pushRes.conflicts} sync conflict(s) detected. Review in Administrators → Sync Conflicts.`,
-          'info'
-        );
-      } else if (pushRes.pushed > 0 || pulledCount > 0) {
-        notify(`Cloud sync complete (${pushRes.pushed} uploaded, ${pulledCount} synced).`, 'success');
+  const syncNow = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (syncInFlight.current || !navigator.onLine || !auth.currentUser) return;
+      syncInFlight.current = true;
+      setIsSyncing(true);
+      try {
+        const pushRes = await flushSyncQueue();
+        const pullRes = await pullCloudToLocal(role);
+        await refreshFromLocal();
+        const finishedAt = Date.now();
+        setLastSyncedAt(finishedAt);
+        lastSyncFinishedAtRef.current = finishedAt;
+
+        if (pushRes.failed > 0) {
+          notify(
+            `${pushRes.failed} change(s) could not sync to cloud. Check your connection and tap Sync to retry.`,
+            'error'
+          );
+        } else if (pushRes.conflicts > 0) {
+          notify(
+            `${pushRes.conflicts} sync conflict(s) detected. Review in Administrators → Sync Conflicts.`,
+            'info'
+          );
+        } else if (!silent) {
+          const parts: string[] = [];
+          if (pushRes.pushed > 0) parts.push(`${pushRes.pushed} uploaded`);
+          if (pullRes.pulled > 0) parts.push(`${pullRes.pulled} updated`);
+          if (pullRes.pruned > 0) parts.push(`${pullRes.pruned} removed`);
+          if (parts.length > 0) {
+            notify(`Cloud sync complete (${parts.join(', ')}).`, 'success');
+          } else {
+            notify('Already up to date with cloud.', 'success');
+          }
+        }
+      } catch (err) {
+        console.error('Sync failed:', err);
+        if (!silent) {
+          notify('Cloud sync failed. Please check your internet connection.', 'error');
+        }
+      } finally {
+        syncInFlight.current = false;
+        setIsSyncing(false);
       }
-    } catch (err) {
-      console.error('Sync failed:', err);
-    } finally {
-      syncInFlight.current = false;
-      setIsSyncing(false);
-    }
-  }, [notify, refreshFromLocal, role]);
+    },
+    [notify, refreshFromLocal, role]
+  );
 
   const clearAttendanceAndSalaryEntries = useCallback(
     async (options?: ClearAttendanceSalaryOptions): Promise<ClearAttendanceSalaryResult> => {
@@ -598,9 +622,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           }
 
-          // Pull from cloud and ensure default business configuration exists (zero demo employees)
+          // Push pending local offline changes first, then pull & reconcile cloud state (including deletions)
           if (navigator.onLine) {
-            await pullCloudToLocal(profile.role);
+            syncInFlight.current = true;
+            setIsSyncing(true);
+            try {
+              await flushSyncQueue();
+              await pullCloudToLocal(profile.role);
+              const bootSyncedAt = Date.now();
+              setLastSyncedAt(bootSyncedAt);
+              lastSyncFinishedAtRef.current = bootSyncedAt;
+            } finally {
+              syncInFlight.current = false;
+              setIsSyncing(false);
+            }
           }
 
         const existingSettings = await localDb.settings.get('business_config');
@@ -668,7 +703,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         await refreshFromLocal();
         if (navigator.onLine) {
-          void flushSyncQueue().then(() => refreshFromLocal());
+          const pendingAfterBoot = await localDb.syncQueue.count();
+          if (pendingAfterBoot > 0) {
+            void flushSyncQueue().then(() => refreshFromLocal());
+          }
         }
       } else {
         // If offline and previously signed in, allow seamless offline workspace access
@@ -711,11 +749,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [refreshFromLocal, resolveUserProfile]);
 
-  // Automatic cloud synchronization whenever internet returns
+  // Automatic cloud synchronization on reconnect, app foreground/focus, and gentle visible interval
   useEffect(() => {
-    if (isOnline && authReady && firebaseUser) {
-      void syncNow();
-    }
+    if (!isOnline || !authReady || !firebaseUser) return;
+
+    const triggerBackgroundSync = (minIntervalMs: number) => {
+      if (Date.now() - lastSyncFinishedAtRef.current < minIntervalMs) return;
+      void syncNow({ silent: true });
+    };
+
+    // Sync shortly after coming online (avoids duplicating the boot sync that just ran)
+    triggerBackgroundSync(5000);
+
+    const onVisibleOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        triggerBackgroundSync(8000);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibleOrFocus);
+    window.addEventListener('focus', onVisibleOrFocus);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        triggerBackgroundSync(55000);
+      }
+    }, 60000);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibleOrFocus);
+      window.removeEventListener('focus', onVisibleOrFocus);
+      window.clearInterval(intervalId);
+    };
   }, [isOnline, authReady, firebaseUser, syncNow]);
 
   const logAction = useCallback(

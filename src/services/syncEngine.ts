@@ -147,16 +147,30 @@ export interface SyncRunResult {
   conflicts: number;
   failed: number;
   pulled: number;
+  lastError?: string;
 }
 
-// Push all queued offline changes to Firestore with idempotency and conflict protection
-export async function flushSyncQueue(): Promise<SyncRunResult> {
+export interface PullCloudResult {
+  pulled: number;
+  pruned: number;
+  failedCollections: SyncCollectionName[];
+}
+
+// Single-flight guard so concurrent save/sync triggers never race on the same queued docs
+let activeFlushPromise: Promise<SyncRunResult> | null = null;
+let rerunFlushRequested = false;
+
+async function runFlushPass(): Promise<SyncRunResult> {
   const result: SyncRunResult = { pushed: 0, conflicts: 0, failed: 0, pulled: 0 };
   if (!navigator.onLine || !auth.currentUser || !auth.currentUser.emailVerified) {
     return result;
   }
 
   const pending = await localDb.syncQueue.orderBy('queuedAt').toArray();
+  if (pending.length === 0) {
+    return result;
+  }
+
   // Ensure employees & settings sync before dependent collections (attendance, leaves, payrolls, advances)
   const priority: Record<SyncCollectionName, number> = {
     settings: 1,
@@ -192,7 +206,12 @@ export async function flushSyncQueue(): Promise<SyncRunResult> {
       let remoteSnap = null;
       try {
         remoteSnap = await getDoc(docRef);
-      } catch {
+      } catch (readErr) {
+        const errCode = (readErr as { code?: string })?.code || '';
+        // If network is temporarily unavailable, retry later instead of treating as a new doc
+        if (errCode === 'unavailable' || errCode === 'deadline-exceeded') {
+          throw readErr;
+        }
         remoteSnap = null;
       }
 
@@ -246,6 +265,7 @@ export async function flushSyncQueue(): Promise<SyncRunResult> {
       await localDb.syncQueue.delete(item.id);
       result.pushed++;
     } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
       handleFirestoreError(
         error,
         item.operation === 'delete' ? OperationType.DELETE : OperationType.WRITE,
@@ -254,27 +274,62 @@ export async function flushSyncQueue(): Promise<SyncRunResult> {
       );
       await localDb.syncQueue.update(item.id, {
         retryCount: item.retryCount + 1,
-        lastError: error instanceof Error ? error.message : String(error),
+        lastError: errMsg,
       });
       result.failed++;
+      if (!result.lastError) {
+        result.lastError = errMsg;
+      }
     }
   }
 
   return result;
 }
 
-// Pull cloud records scoped securely to the authenticated user's role
-export async function pullCloudToLocal(role: UserRole): Promise<number> {
+// Push all queued offline changes to Firestore with idempotency, serialization, and conflict protection
+export async function flushSyncQueue(): Promise<SyncRunResult> {
+  if (activeFlushPromise) {
+    rerunFlushRequested = true;
+    return activeFlushPromise;
+  }
+
+  const run = async (): Promise<SyncRunResult> => {
+    const aggregate: SyncRunResult = { pushed: 0, conflicts: 0, failed: 0, pulled: 0 };
+    try {
+      let passes = 0;
+      do {
+        rerunFlushRequested = false;
+        passes++;
+        const passRes = await runFlushPass();
+        aggregate.pushed += passRes.pushed;
+        aggregate.conflicts += passRes.conflicts;
+        aggregate.failed += passRes.failed;
+        if (!aggregate.lastError && passRes.lastError) {
+          aggregate.lastError = passRes.lastError;
+        }
+      } while (rerunFlushRequested && passes < 3);
+      return aggregate;
+    } finally {
+      activeFlushPromise = null;
+      rerunFlushRequested = false;
+    }
+  };
+
+  activeFlushPromise = run();
+  return activeFlushPromise;
+}
+
+// Pull cloud records scoped securely to the authenticated user's role and reconcile deleted cloud records
+export async function pullCloudToLocal(role: UserRole): Promise<PullCloudResult> {
+  const result: PullCloudResult = { pulled: 0, pruned: 0, failedCollections: [] };
   if (!navigator.onLine || !auth.currentUser || !auth.currentUser.emailVerified) {
-    return 0;
+    return result;
   }
 
   const uid = auth.currentUser.uid;
   const email = auth.currentUser.email || '';
   const isBootstrapped = email.toLowerCase() === BOOTSTRAPPED_SUPER_ADMIN_EMAIL.toLowerCase();
   const isAdminRole = role !== 'EMPLOYEE';
-
-  let pulled = 0;
 
   // 1. Settings singleton
   try {
@@ -283,13 +338,16 @@ export async function pullCloudToLocal(role: UserRole): Promise<number> {
       const remote = settingsSnap.data() as Record<string, unknown>;
       const local = await localDb.settings.get('business_config');
       const queued = await localDb.syncQueue.get('settings:business_config');
-      if (!queued && (!local || Number(remote.clientUpdatedAt || 0) >= Number(local.clientUpdatedAt || 0))) {
+      const remoteTs = Number(remote.clientUpdatedAt || 0);
+      const localTs = Number(local?.clientUpdatedAt || 0);
+      if (!queued && (!local || remoteTs !== localTs)) {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         await localDb.settings.put(remote as any);
-        pulled++;
+        result.pulled++;
       }
     }
   } catch (err) {
+    result.failedCollections.push('settings');
     handleFirestoreError(err, OperationType.GET, 'settings/business_config', false);
   }
 
@@ -321,29 +379,70 @@ export async function pullCloudToLocal(role: UserRole): Promise<number> {
 
       const snap = await getDocs(q);
       const table = COLLECTION_TABLE_MAP[colName]();
+      const pendingQueueItems = await localDb.syncQueue
+        .where('collection')
+        .equals(colName)
+        .toArray();
+      const pendingQueueKeys = new Set(pendingQueueItems.map((item) => item.id));
+      const remoteIds = new Set<string>();
 
       for (const docSnap of snap.docs) {
         const remote = docSnap.data() as Record<string, unknown>;
         const docId = docSnap.id;
-        const queued = await localDb.syncQueue.get(`${colName}:${docId}`);
-        if (queued) continue; // Don't clobber pending local edits
+        remoteIds.add(docId);
+
+        if (pendingQueueKeys.has(`${colName}:${docId}`)) {
+          continue; // Don't clobber pending local edits
+        }
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const existingLocal = await (table as any).get(docId);
+        if (colName === 'auditLogs') {
+          if (!existingLocal) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await (table as any).put(remote);
+            result.pulled++;
+          }
+          continue;
+        }
+
         const remoteTs = Number(remote.clientUpdatedAt || 0);
         const localTs = Number(existingLocal?.clientUpdatedAt || 0);
-        if (!existingLocal || remoteTs >= localTs) {
+        // When no local edit is queued, Cloud Firestore is authoritative even across device clock skew
+        if (!existingLocal || remoteTs !== localTs) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           await (table as any).put(remote);
-          pulled++;
+          result.pulled++;
+        }
+      }
+
+      // Reconcile deletions: remove stale local records that were deleted/cleared in Cloud Firestore
+      // (skipping append-only auditLogs and any items still waiting in the local offline syncQueue)
+      if (colName !== 'auditLogs') {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const localRows = (await (table as any).toArray()) as Array<Record<string, unknown>>;
+        const staleLocalIds: string[] = [];
+        for (const row of localRows) {
+          const localKey = colName === 'admins' ? String(row.uid || '') : String(row.id || '');
+          if (!localKey) continue;
+          if (colName === 'admins' && localKey === uid) continue;
+          if (!remoteIds.has(localKey) && !pendingQueueKeys.has(`${colName}:${localKey}`)) {
+            staleLocalIds.push(localKey);
+          }
+        }
+        if (staleLocalIds.length > 0) {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          await (table as any).bulkDelete(staleLocalIds);
+          result.pruned += staleLocalIds.length;
         }
       }
     } catch (err) {
+      result.failedCollections.push(colName);
       handleFirestoreError(err, OperationType.LIST, colName, false);
     }
   }
 
-  return pulled;
+  return result;
 }
 
 export async function resolveSyncConflict(
