@@ -56,7 +56,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     isSyncing,
     pendingSyncCount,
     conflicts,
+    recoverableEntries,
     syncNow,
+    restoreMissingEntries,
+    dismissRecoverableEntries,
     signOut,
     toasts,
     dismissToast,
@@ -67,6 +70,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const [searchQuery, setSearchQuery] = useState('');
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [recoveryExpanded, setRecoveryExpanded] = useState(false);
+  const [selectedRecoveryIds, setSelectedRecoveryIds] = useState<string[]>([]);
+  const [restoringEntries, setRestoringEntries] = useState(false);
+
+  useEffect(() => {
+    setSelectedRecoveryIds(recoverableEntries.map((e) => e.id));
+  }, [recoverableEntries]);
 
   const notifRef = useRef<HTMLDivElement | null>(null);
   const profileRef = useRef<HTMLDivElement | null>(null);
@@ -517,6 +527,114 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             >
               Review
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Recoverable Entries Banner (restores missing advances/attendance from activity logs and pushes to cloud) */}
+      {recoverableEntries.length > 0 && (role === 'SUPER_ADMIN' || role === 'ACCOUNTS_ADMIN') && (
+        <div className="max-w-6xl w-full mx-auto px-4 sm:px-6 pt-3">
+          <div className="bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 rounded-2xl p-3.5 sm:p-4 text-xs text-slate-800 dark:text-slate-100 space-y-3 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <RefreshCw className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    {recoverableEntries.length} missing entr{recoverableEntries.length === 1 ? 'y' : 'ies'} found in activity history
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                    {(() => {
+                      const advs = recoverableEntries.filter((e) => e.type === 'advance');
+                      const atts = recoverableEntries.filter((e) => e.type === 'attendance');
+                      const advSum = advs.reduce((s, e) => s + (e.amount || 0), 0);
+                      const bits: string[] = [];
+                      if (advs.length > 0) bits.push(`${advs.length} salary advance(s) totaling ₹${advSum.toLocaleString('en-IN')}`);
+                      if (atts.length > 0) bits.push(`${atts.length} attendance record(s)`);
+                      return `${bits.join(' and ')} can be restored and synced to Cloud Firestore.`;
+                    })()}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setRecoveryExpanded((v) => !v)}
+                  className="px-3 py-1.5 rounded-xl border border-blue-200 dark:border-blue-700 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 font-semibold"
+                >
+                  {recoveryExpanded ? 'Hide Details' : 'Review'}
+                </button>
+                <button
+                  type="button"
+                  disabled={restoringEntries || selectedRecoveryIds.length === 0}
+                  onClick={async () => {
+                    setRestoringEntries(true);
+                    try {
+                      await restoreMissingEntries(selectedRecoveryIds);
+                      setRecoveryExpanded(false);
+                    } finally {
+                      setRestoringEntries(false);
+                    }
+                  }}
+                  className="px-3.5 py-1.5 rounded-xl bg-[#0062E6] hover:bg-blue-700 text-white font-bold disabled:opacity-50"
+                >
+                  {restoringEntries ? 'Restoring & Syncing...' : 'Restore & Sync to Cloud'}
+                </button>
+                <button
+                  type="button"
+                  disabled={restoringEntries}
+                  onClick={() => dismissRecoverableEntries()}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  title="Dismiss"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {recoveryExpanded && (
+              <div className="border-t border-blue-200/70 dark:border-blue-800/70 pt-2.5 max-h-60 overflow-y-auto space-y-1.5">
+                {recoverableEntries.map((entry) => {
+                  const checked = selectedRecoveryIds.includes(entry.id);
+                  return (
+                    <label
+                      key={entry.id}
+                      className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedRecoveryIds((prev) => Array.from(new Set([...prev, entry.id])));
+                            } else {
+                              setSelectedRecoveryIds((prev) => prev.filter((id) => id !== entry.id));
+                            }
+                          }}
+                          className="w-4 h-4 accent-[#0062E6] rounded"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 dark:text-white truncate">
+                            {entry.employeeName}{' '}
+                            <span className="font-normal text-slate-500 dark:text-slate-400">
+                              · {formatDateDDMMYYYY(entry.date)}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {entry.summary}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="font-mono font-bold text-xs shrink-0 text-blue-700 dark:text-blue-300">
+                        {entry.type === 'advance'
+                          ? `₹${(entry.amount || 0).toLocaleString('en-IN')}`
+                          : (entry.status || '').replace('_', ' ').toUpperCase()}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

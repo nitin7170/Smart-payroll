@@ -66,7 +66,9 @@ export const SettingsView: React.FC = () => {
     salaryPayments,
     advances,
     can,
+    isSyncing,
     saveSettings,
+    pushDeviceDataToCloud,
     clearAttendanceAndSalaryEntries,
     notify,
   } = useApp();
@@ -1012,6 +1014,34 @@ export const SettingsView: React.FC = () => {
       )}
 
       {activeSection === 'data_reset' && isSuperAdmin && (
+        <div className="space-y-4">
+        <div className="bg-white dark:bg-slate-900 border border-blue-200/80 dark:border-blue-900/60 rounded-3xl overflow-hidden shadow-[0_4px_16px_rgba(15,23,42,0.05)]">
+          <div className="bg-gradient-to-r from-[#EFF6FF] to-[#F5F9FF] dark:from-blue-950/45 dark:to-slate-900 px-5 py-4 border-b border-blue-100 dark:border-blue-900/50 flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#1A85FF] to-[#0062E6] text-white flex items-center justify-center shrink-0 shadow-sm">
+              <Upload className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-display font-extrabold text-sm sm:text-base text-[#0F1F3D] dark:text-white leading-tight">
+                Push This Device&apos;s Data to Cloud
+              </h3>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                Upload all employees, attendance, advances, and payroll records currently on this screen to Firebase Cloud so your other devices and installed app match this screen.
+              </p>
+            </div>
+          </div>
+          <div className="p-4 sm:p-5">
+            <button
+              type="button"
+              disabled={isSyncing}
+              onClick={() => void pushDeviceDataToCloud()}
+              className="w-full min-h-[46px] px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#1A85FF] to-[#0062E6] hover:opacity-95 text-white text-sm font-extrabold shadow-sm inline-flex items-center justify-center gap-2 disabled:opacity-50 transition"
+            >
+              <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span>{isSyncing ? 'Uploading to Cloud...' : 'Push All Local Data to Cloud Now'}</span>
+            </button>
+          </div>
+        </div>
+
         <div className="bg-white dark:bg-slate-900 border border-rose-200/80 dark:border-rose-900/60 rounded-3xl overflow-hidden shadow-[0_4px_16px_rgba(15,23,42,0.05)]">
           <div className="bg-gradient-to-r from-[#FFF1F3] via-[#FFF6F7] to-[#FFF9EB] dark:from-rose-950/45 dark:to-amber-950/30 px-5 py-4 border-b border-rose-100 dark:border-rose-900/50 flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-rose-500 to-red-600 text-white flex items-center justify-center shrink-0 shadow-sm">
@@ -1186,6 +1216,7 @@ export const SettingsView: React.FC = () => {
               </button>
             )}
           </div>
+        </div>
         </div>
       )}
 

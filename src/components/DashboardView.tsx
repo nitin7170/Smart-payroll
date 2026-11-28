@@ -4,9 +4,7 @@ import {
   BarChart3,
   Calculator,
   Calendar,
-  CalendarDays,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
   Clock,
   Fingerprint,
@@ -24,10 +22,14 @@ import {
   Zap,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import type { AttendanceRecord, AttendanceStatus } from '../types/models';
+import type { AttendanceRecord } from '../types/models';
 import { formatINR, formatShortDate, getTodayISO } from '../utils/calculations';
-import { buildEmployeeCycleSchedules } from '../services/payrollService';
+import {
+  buildEmployeeCycleSchedules,
+  calculatePayrollWithBreakdown,
+} from '../services/payrollService';
 import { computePayrollDashboardTotals } from '../services/paymentService';
+import { AttendanceHeatmap } from './dashboard/AttendanceHeatmap';
 import adminMascotImg from '../assets/images/admin_mascot_1795198605145.jpg';
 
 const AVATAR_BG = [
@@ -38,8 +40,6 @@ const AVATAR_BG = [
   'bg-[#8B5CF6] text-white',
   'bg-[#F59E0B] text-white',
 ];
-
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 function getTimeGreeting(): string {
   const hr = new Date().getHours();
@@ -71,6 +71,8 @@ export const DashboardView: React.FC = () => {
   const {
     employees,
     attendance,
+    leaves,
+    advances,
     payrolls,
     salaryPayments,
     corrections,
@@ -86,9 +88,6 @@ export const DashboardView: React.FC = () => {
   } = useApp();
 
   const todayISO = getTodayISO();
-  const todayDate = new Date();
-  const [calYear, setCalYear] = useState(todayDate.getFullYear());
-  const [calMonth, setCalMonth] = useState(todayDate.getMonth()); // 0-indexed
   const [showAllActions, setShowAllActions] = useState(false);
 
   const activeEmployees = useMemo(
@@ -127,129 +126,205 @@ export const DashboardView: React.FC = () => {
     return { present, absent, onLeave, unmarked, totalStaff };
   }, [todayAttendance, activeEmployees]);
 
-  // 2. Month Dropdown Options (past 12 months through next 2 months)
-  const monthOptions = useMemo(() => {
-    const opts: { value: string; label: string; year: number; month: number }[] = [];
-    for (let offset = -12; offset <= 2; offset++) {
-      const d = new Date(todayDate.getFullYear(), todayDate.getMonth() + offset, 1);
-      const y = d.getFullYear();
-      const m = d.getMonth();
-      opts.push({
-        value: `${y}-${m}`,
-        label: d.toLocaleDateString('en-US', { month: 'long', year: 'numeric' }),
-        year: y,
-        month: m,
-      });
-    }
-    return opts;
-  }, [todayDate.getFullYear(), todayDate.getMonth()]);
+  // Shared active employee current-cycle schedules
+  const employeeSchedules = useMemo(
+    () =>
+      buildEmployeeCycleSchedules({
+        employees,
+        attendance,
+        payrolls,
+        settings,
+        referenceDateISO: todayISO,
+      }),
+    [employees, attendance, payrolls, settings, todayISO]
+  );
 
-  // 3. Live Attendance Calendar Cells
-  const calendarCells = useMemo(() => {
-    const firstDay = new Date(calYear, calMonth, 1);
-    const startWeekday = firstDay.getDay();
-    const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+  // Current Month Summary: Total Monthly Attendance % + Total Monthly Payroll Cost
+  const monthlySummary = useMemo(() => {
+    const currentMonthPrefix = todayISO.slice(0, 7);
+    const [yearNum, monthNum] = currentMonthPrefix.split('-').map(Number);
+    const monthLabel =
+      !Number.isNaN(yearNum) && !Number.isNaN(monthNum)
+        ? new Date(Date.UTC(yearNum, monthNum - 1, 1)).toLocaleDateString('en-US', {
+            month: 'long',
+            year: 'numeric',
+            timeZone: 'UTC',
+          })
+        : currentMonthPrefix;
 
-    const monthPrefix = `${calYear}-${String(calMonth + 1).padStart(2, '0')}`;
+    // 1. Aggregate current-month attendance rate across all recorded working days
     const byDate = new Map<string, AttendanceRecord[]>();
     for (const rec of attendance) {
-      if (rec.date.startsWith(monthPrefix)) {
+      if (rec.date && rec.date.startsWith(currentMonthPrefix)) {
         const list = byDate.get(rec.date) || [];
         list.push(rec);
         byDate.set(rec.date, list);
       }
     }
 
-    const weeklyOffSet = new Set<number>(
-      settings.weeklyOffDays && settings.weeklyOffDays.length > 0 ? settings.weeklyOffDays : [0]
-    );
+    let totalAttendedCredits = 0;
+    let totalWorkingSlots = 0;
+    let trackedDays = 0;
+    let presentCount = 0;
+    let halfDayCount = 0;
+    let absentCount = 0;
+    let leaveCount = 0;
 
-    type CellInfo = {
-      key: string;
-      dayNum: number | null;
-      iso: string;
-      isToday: boolean;
-      status: AttendanceStatus | 'none';
-    };
+    for (const [iso, recs] of byDate.entries()) {
+      const joinedActiveCount = activeEmployees.filter(
+        (e) => !e.joiningDate || e.joiningDate <= iso
+      ).length;
+      const eligibleCount = Math.max(
+        recs.length,
+        joinedActiveCount > 0 ? joinedActiveCount : activeEmployees.length
+      );
 
-    const cells: CellInfo[] = [];
+      let dayPresent = 0;
+      let dayHalf = 0;
+      let dayAbsent = 0;
+      let dayLeave = 0;
+      let dayOffOrHoliday = 0;
 
-    for (let i = 0; i < startWeekday; i++) {
-      cells.push({
-        key: `empty_${i}`,
-        dayNum: null,
-        iso: '',
-        isToday: false,
-        status: 'none',
-      });
-    }
-
-    for (let d = 1; d <= daysInMonth; d++) {
-      const iso = `${monthPrefix}-${String(d).padStart(2, '0')}`;
-      const recs = byDate.get(iso) || [];
-      let status: AttendanceStatus | 'none' = 'none';
-
-      if (recs.length > 0) {
-        const counts: Record<AttendanceStatus, number> = {
-          present: 0,
-          absent: 0,
-          half_day: 0,
-          paid_leave: 0,
-          medical_leave: 0,
-          unpaid_leave: 0,
-          weekly_off: 0,
-          holiday: 0,
-        };
-        for (const r of recs) counts[r.status] = (counts[r.status] || 0) + 1;
-
-        if (counts.absent > 0 && counts.present === 0 && counts.half_day === 0) {
-          status = 'absent';
-        } else if (counts.half_day > 0 && counts.half_day >= counts.present) {
-          status = 'half_day';
-        } else if (counts.medical_leave > 0 && counts.present === 0) {
-          status = 'medical_leave';
-        } else if (counts.paid_leave > 0 && counts.present === 0) {
-          status = 'paid_leave';
-        } else if (counts.unpaid_leave > 0 && counts.present === 0) {
-          status = 'unpaid_leave';
-        } else if (counts.weekly_off > 0 && counts.present === 0) {
-          status = 'weekly_off';
-        } else if (counts.present > 0) {
-          status = 'present';
-        } else {
-          status = recs[0].status;
-        }
-      } else {
-        const weekday = new Date(calYear, calMonth, d).getDay();
-        if (weeklyOffSet.has(weekday) && iso <= todayISO) {
-          status = 'weekly_off';
+      for (const r of recs) {
+        if (r.status === 'present') dayPresent += 1;
+        else if (r.status === 'half_day') dayHalf += 1;
+        else if (r.status === 'absent') dayAbsent += 1;
+        else if (
+          r.status === 'paid_leave' ||
+          r.status === 'medical_leave' ||
+          r.status === 'unpaid_leave'
+        ) {
+          dayLeave += 1;
+        } else if (r.status === 'weekly_off' || r.status === 'holiday') {
+          dayOffOrHoliday += 1;
         }
       }
 
-      cells.push({
-        key: iso,
-        dayNum: d,
-        iso,
-        isToday: iso === todayISO,
-        status,
-      });
+      // Skip days where every recorded entry is weekly off / holiday
+      if (dayOffOrHoliday === recs.length) continue;
+
+      const workingDenom =
+        eligibleCount - dayOffOrHoliday > 0
+          ? eligibleCount - dayOffOrHoliday
+          : Math.max(1, dayPresent + dayHalf + dayAbsent + dayLeave);
+
+      totalAttendedCredits += dayPresent + dayHalf * 0.5;
+      totalWorkingSlots += workingDenom;
+      trackedDays += 1;
+      presentCount += dayPresent;
+      halfDayCount += dayHalf;
+      absentCount += dayAbsent;
+      leaveCount += dayLeave;
     }
 
-    return cells;
-  }, [calYear, calMonth, attendance, settings.weeklyOffDays, todayISO]);
+    const attendancePct =
+      totalWorkingSlots > 0
+        ? Math.min(100, Math.max(0, Math.round((totalAttendedCredits / totalWorkingSlots) * 100)))
+        : 0;
 
-  // 4. Live Payroll Overview + Next Salary Due Date
+    // 2. Current-month total payroll cost across active employee cycles + any extra saved statements for this month
+    const paidByPayrollId = new Map<string, number>();
+    for (const pay of salaryPayments) {
+      if (pay.payrollId && pay.status !== 'reversed') {
+        paidByPayrollId.set(
+          pay.payrollId,
+          (paidByPayrollId.get(pay.payrollId) || 0) + (pay.amountPaid || 0)
+        );
+      }
+    }
+
+    const countedPayrollIds = new Set<string>();
+    const countedEmployeeIds = new Set<string>();
+    let totalPayrollCost = 0;
+    let totalNetPayable = 0;
+    let totalPaidThisMonth = 0;
+    let generatedCount = 0;
+    let accruedCount = 0;
+
+    for (const sched of employeeSchedules) {
+      countedEmployeeIds.add(sched.employee.id);
+      if (sched.currentPayroll) {
+        const rec = sched.currentPayroll;
+        countedPayrollIds.add(rec.id);
+        totalPayrollCost += Math.max(0, rec.grossEarnings ?? rec.netSalary ?? 0);
+        totalNetPayable += Math.max(0, rec.netSalary ?? 0);
+        const directPaid = paidByPayrollId.get(rec.id) || 0;
+        totalPaidThisMonth +=
+          rec.status === 'paid' ? Math.max(directPaid, Math.max(0, rec.netSalary ?? 0)) : directPaid;
+        generatedCount += 1;
+      } else {
+        const calc = calculatePayrollWithBreakdown({
+          employee: sched.employee,
+          payrollStartDate: sched.currentCycle.startDate,
+          payrollEndDate: sched.currentCycle.endDate,
+          cycleNumber: sched.currentCycle.cycleNumber,
+          attendanceRecords: attendance,
+          approvedLeaves: leaves,
+          activeAdvances: advances,
+          settings,
+          referenceDateISO: todayISO,
+          adminEmails: [],
+        });
+        totalPayrollCost += Math.max(0, calc.record.grossEarnings ?? calc.record.netSalary ?? 0);
+        totalNetPayable += Math.max(0, calc.record.netSalary ?? 0);
+        accruedCount += 1;
+      }
+    }
+
+    // Include any saved statements in currentMonthPrefix for employees not in active schedules
+    for (const p of payrolls) {
+      if (
+        p.month === currentMonthPrefix &&
+        !countedPayrollIds.has(p.id) &&
+        !countedEmployeeIds.has(p.employeeId)
+      ) {
+        countedPayrollIds.add(p.id);
+        totalPayrollCost += Math.max(0, p.grossEarnings ?? p.netSalary ?? 0);
+        totalNetPayable += Math.max(0, p.netSalary ?? 0);
+        const directPaid = paidByPayrollId.get(p.id) || 0;
+        totalPaidThisMonth +=
+          p.status === 'paid' ? Math.max(directPaid, Math.max(0, p.netSalary ?? 0)) : directPaid;
+        generatedCount += 1;
+      }
+    }
+
+    const roundedCost = Math.round(totalPayrollCost * 100) / 100;
+    const roundedNet = Math.round(totalNetPayable * 100) / 100;
+    const paidSharePct =
+      roundedNet > 0 ? Math.min(100, Math.round((totalPaidThisMonth / roundedNet) * 100)) : 0;
+
+    return {
+      monthLabel,
+      attendancePct,
+      hasAttendanceData: trackedDays > 0,
+      trackedDays,
+      presentCount,
+      halfDayCount,
+      absentCount,
+      leaveCount,
+      totalPayrollCost: roundedCost,
+      totalNetPayable: roundedNet,
+      paidSharePct,
+      generatedCount,
+      accruedCount,
+      staffCount: employeeSchedules.length,
+    };
+  }, [
+    todayISO,
+    attendance,
+    activeEmployees,
+    employeeSchedules,
+    leaves,
+    advances,
+    payrolls,
+    salaryPayments,
+    settings,
+  ]);
+
+  // 2. Live Payroll Overview + Next Salary Due Date
   const payrollProgress = useMemo(() => {
-    const schedules = buildEmployeeCycleSchedules({
-      employees,
-      attendance,
-      payrolls,
-      settings,
-      referenceDateISO: todayISO,
-    });
-
     let earliestDueDate = '';
-    for (const sched of schedules) {
+    for (const sched of employeeSchedules) {
       if (sched.currentPayroll?.status !== 'paid' && sched.nextSalaryDueDate) {
         if (!earliestDueDate || sched.nextSalaryDueDate < earliestDueDate) {
           earliestDueDate = sched.nextSalaryDueDate;
@@ -258,7 +333,7 @@ export const DashboardView: React.FC = () => {
     }
 
     return { earliestDueDate };
-  }, [employees, attendance, payrolls, settings, todayISO]);
+  }, [employeeSchedules]);
 
   const payoutSnapshot = useMemo(
     () =>
@@ -293,31 +368,6 @@ export const DashboardView: React.FC = () => {
       .map((w) => w.charAt(0) + w.slice(1).toLowerCase())
       .join(' ');
   }, [role, currentUserProfile]);
-
-  const getDayColorClasses = (status: AttendanceStatus | 'none', isToday: boolean) => {
-    if (isToday) {
-      return 'bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white font-extrabold shadow-[0_3px_8px_rgba(0,98,230,0.35)]';
-    }
-    switch (status) {
-      case 'present':
-        return 'bg-[#DDF7E5] dark:bg-emerald-950/60 text-emerald-900 dark:text-emerald-200 font-bold';
-      case 'absent':
-        return 'bg-[#FFE0E6] dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 font-bold';
-      case 'half_day':
-        return 'bg-[#FFF3CC] dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 font-bold';
-      case 'paid_leave':
-        return 'bg-[#DDF0FF] dark:bg-sky-950/60 text-sky-900 dark:text-sky-200 font-bold';
-      case 'medical_leave':
-        return 'bg-[#D9FAF3] dark:bg-teal-950/60 text-teal-900 dark:text-teal-200 font-bold';
-      case 'unpaid_leave':
-        return 'bg-[#EFE3FF] dark:bg-purple-950/60 text-purple-900 dark:text-purple-200 font-bold';
-      case 'weekly_off':
-      case 'holiday':
-        return 'bg-[#ECEFF5] dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold';
-      default:
-        return 'bg-[#F5F8FD] dark:bg-slate-800/50 text-[#0F1F3D] dark:text-slate-300 font-semibold hover:bg-blue-50 dark:hover:bg-slate-700';
-    }
-  };
 
   const quickActions = [
     {
@@ -596,6 +646,147 @@ export const DashboardView: React.FC = () => {
         ))}
       </div>
 
+      {/* 2B. Current Month Summary Card (Monthly Attendance % + Total Monthly Payroll Cost) */}
+      <section
+        aria-label={`${monthlySummary.monthLabel} Summary`}
+        className="bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800 rounded-3xl p-4 sm:p-5 shadow-[0_4px_16px_rgba(15,23,42,0.04)]"
+      >
+        <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2 min-w-0">
+            <BarChart3 className="w-4 h-4 text-[#1A85FF] shrink-0" />
+            <h2 className="font-display font-extrabold text-sm sm:text-[15px] text-[#0F1F3D] dark:text-white truncate">
+              {monthlySummary.monthLabel} Summary
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigateTo(role !== 'EMPLOYEE' ? 'reports' : 'payroll')}
+            className="inline-flex items-center gap-0.5 text-xs font-bold text-[#1A85FF] hover:underline shrink-0"
+          >
+            <span>{role !== 'EMPLOYEE' ? 'Reports' : 'Payroll'}</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 dark:divide-slate-800 pt-3">
+          {/* Metric 1: Total Monthly Attendance % */}
+          <button
+            type="button"
+            onClick={() => navigateTo('attendance', { attendanceSubTab: 'manual' })}
+            className="group text-left pb-3.5 sm:pb-0 sm:pr-5 focus:outline-none"
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 group-hover:text-[#1A85FF] transition-colors">
+                Monthly Attendance
+              </span>
+              <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 tabular-nums">
+                {monthlySummary.hasAttendanceData
+                  ? `${monthlySummary.trackedDays} ${
+                      monthlySummary.trackedDays === 1 ? 'day' : 'days'
+                    } tracked`
+                  : 'No logs yet'}
+              </span>
+            </div>
+
+            <div className="mt-1.5 flex items-baseline gap-2">
+              <span className="font-display font-extrabold text-2xl sm:text-[28px] leading-none tracking-tight text-[#0F1F3D] dark:text-white tabular-nums">
+                {monthlySummary.hasAttendanceData ? `${monthlySummary.attendancePct}%` : '—'}
+              </span>
+              {monthlySummary.hasAttendanceData && (
+                <span
+                  className={`text-xs font-bold ${
+                    monthlySummary.attendancePct >= 85
+                      ? 'text-[#117A37] dark:text-emerald-400'
+                      : monthlySummary.attendancePct >= 65
+                      ? 'text-[#1A85FF] dark:text-blue-400'
+                      : monthlySummary.attendancePct >= 45
+                      ? 'text-[#B45309] dark:text-amber-400'
+                      : 'text-[#C81E3D] dark:text-rose-400'
+                  }`}
+                >
+                  {monthlySummary.attendancePct >= 85
+                    ? 'On track'
+                    : monthlySummary.attendancePct >= 65
+                    ? 'Moderate'
+                    : 'Needs attention'}
+                </span>
+              )}
+            </div>
+
+            <div className="mt-2.5 w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  !monthlySummary.hasAttendanceData
+                    ? 'bg-slate-300 dark:bg-slate-700'
+                    : monthlySummary.attendancePct >= 85
+                    ? 'bg-[#16A34A] dark:bg-emerald-500'
+                    : monthlySummary.attendancePct >= 65
+                    ? 'bg-[#1A85FF] dark:bg-blue-500'
+                    : monthlySummary.attendancePct >= 45
+                    ? 'bg-[#F59E0B] dark:bg-amber-500'
+                    : 'bg-[#E11D48] dark:bg-rose-500'
+                }`}
+                style={{
+                  width: `${monthlySummary.hasAttendanceData ? monthlySummary.attendancePct : 0}%`,
+                }}
+              />
+            </div>
+
+            <p className="mt-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums truncate">
+              {monthlySummary.hasAttendanceData
+                ? `${monthlySummary.presentCount} present${
+                    monthlySummary.halfDayCount > 0
+                      ? ` · ${monthlySummary.halfDayCount} half day`
+                      : ''
+                  } · ${monthlySummary.absentCount} absent · ${monthlySummary.leaveCount} leave`
+                : 'Mark attendance to track this month’s overall rate'}
+            </p>
+          </button>
+
+          {/* Metric 2: Total Monthly Payroll Costs */}
+          <button
+            type="button"
+            onClick={() => navigateTo('payroll')}
+            className="group text-left pt-3.5 sm:pt-0 sm:pl-5 focus:outline-none"
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 group-hover:text-[#1A85FF] transition-colors">
+                Monthly Payroll Cost
+              </span>
+              <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 tabular-nums">
+                {monthlySummary.staffCount}{' '}
+                {monthlySummary.staffCount === 1 ? 'employee' : 'employees'}
+              </span>
+            </div>
+
+            <div className="mt-1.5 flex items-baseline gap-2">
+              <span className="font-display font-extrabold text-2xl sm:text-[28px] leading-none tracking-tight text-[#0F1F3D] dark:text-white tabular-nums">
+                {formatINR(monthlySummary.totalPayrollCost)}
+              </span>
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                gross earned
+              </span>
+            </div>
+
+            <div className="mt-2.5 w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#1A85FF] dark:bg-blue-500 transition-all duration-300"
+                style={{ width: `${monthlySummary.paidSharePct}%` }}
+              />
+            </div>
+
+            <p className="mt-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums truncate">
+              Net payable {formatINR(monthlySummary.totalNetPayable)} ·{' '}
+              {monthlySummary.generatedCount > 0 && monthlySummary.accruedCount > 0
+                ? `${monthlySummary.generatedCount} finalized · ${monthlySummary.accruedCount} live accrued`
+                : monthlySummary.generatedCount > 0
+                ? `${monthlySummary.generatedCount} finalized`
+                : 'Live accrued this cycle'}
+            </p>
+          </button>
+        </div>
+      </section>
+
       {/* 3. Quick Actions Card (2x3 Pastel Grid) */}
       <div className="bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800 rounded-3xl p-3.5 sm:p-4 shadow-[0_4px_16px_rgba(15,23,42,0.04)] space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -661,94 +852,19 @@ export const DashboardView: React.FC = () => {
         )}
       </div>
 
-      {/* 4. Attendance Calendar Card (Calendar Grid + Side Legend) */}
-      <div className="bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800 rounded-3xl p-3.5 sm:p-4 shadow-[0_4px_16px_rgba(15,23,42,0.04)] space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <CalendarDays className="w-4 h-4 sm:w-5 sm:h-5 text-[#1A85FF] shrink-0" />
-            <h2 className="font-display font-extrabold text-sm sm:text-[15px] text-[#0F1F3D] dark:text-white truncate">
-              Attendance Calendar
-            </h2>
-          </div>
-
-          {/* Month Selector Pill */}
-          <div className="relative inline-flex items-center shrink-0">
-            <select
-              value={`${calYear}-${calMonth}`}
-              onChange={(e) => {
-                const [y, m] = e.target.value.split('-').map(Number);
-                if (!Number.isNaN(y) && !Number.isNaN(m)) {
-                  setCalYear(y);
-                  setCalMonth(m);
-                }
-              }}
-              aria-label="Select calendar month"
-              className="appearance-none pl-3 pr-7 py-1.5 rounded-full bg-[#E8F3FF] dark:bg-blue-950/70 text-[#0F3D7A] dark:text-blue-200 text-[11px] sm:text-xs font-extrabold border border-[#CBE2FF] dark:border-blue-800/60 focus:outline-none cursor-pointer"
-            >
-              {monthOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-[#1A85FF] pointer-events-none absolute right-2.5" />
-          </div>
-        </div>
-
-        {/* Calendar Grid + Legend Side-by-Side */}
-        <div className="grid grid-cols-[1fr_92px] sm:grid-cols-[1fr_132px] gap-2.5 sm:gap-4 items-start">
-          {/* Left: 7-Column Calendar */}
-          <div>
-            <div className="grid grid-cols-7 gap-1 text-center mb-1.5">
-              {WEEKDAYS.map((day) => (
-                <div
-                  key={day}
-                  className="text-[10px] font-bold text-slate-500 dark:text-slate-400"
-                >
-                  {day}
-                </div>
-              ))}
-            </div>
-            <div className="grid grid-cols-7 gap-1">
-              {calendarCells.map((cell) =>
-                cell.dayNum === null ? (
-                  <div key={cell.key} className="h-7 sm:h-8" />
-                ) : (
-                  <button
-                    key={cell.key}
-                    type="button"
-                    onClick={() => navigateTo('attendance', { attendanceSubTab: 'manual' })}
-                    title={cell.iso}
-                    className={`h-7 sm:h-8 rounded-full text-[11px] sm:text-xs flex items-center justify-center tabular-nums transition-transform active:scale-95 ${getDayColorClasses(
-                      cell.status,
-                      cell.isToday
-                    )}`}
-                  >
-                    {cell.dayNum}
-                  </button>
-                )
-              )}
-            </div>
-          </div>
-
-          {/* Right: Status Legend */}
-          <div className="pt-4 sm:pt-5 space-y-2 border-l border-slate-100 dark:border-slate-800 pl-2.5 sm:pl-3.5 text-[10px] sm:text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-            {[
-              { label: 'Present', dot: 'bg-[#22C55E]' },
-              { label: 'Absent', dot: 'bg-[#FB7185]' },
-              { label: 'Half Day', dot: 'bg-[#F59E0B]' },
-              { label: 'Paid Leave', dot: 'bg-[#0EA5E9]' },
-              { label: 'Unpaid Leave', dot: 'bg-[#9333EA]' },
-              { label: 'Weekly Off', dot: 'bg-[#94A3B8]' },
-            ].map((item) => (
-              <div key={item.label} className="flex items-center gap-1.5">
-                <span className={`w-2 h-2 rounded-full shrink-0 ${item.dot}`} />
-                <span className="truncate">{item.label}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
+      {/* 4. Visual Attendance Rate Calendar Heatmap */}
+      <AttendanceHeatmap
+        employees={employees}
+        attendance={attendance}
+        weeklyOffDays={settings.weeklyOffDays}
+        todayISO={todayISO}
+        onOpenDate={(isoDate) =>
+          navigateTo('attendance', {
+            attendanceSubTab: 'manual',
+            attendanceDate: isoDate,
+          })
+        }
+      />
 
       {/* 5. Payroll Overview (Left) + Pending Approvals Card (Right) */}
       <div className="grid grid-cols-[1.85fr_1fr] sm:grid-cols-[2.1fr_1fr] gap-2.5 sm:gap-3.5 items-stretch">

@@ -19,9 +19,13 @@ import {
   flushSyncQueue,
   pullCloudToLocal,
   purgeSeededDemoRecords,
+  pushAllLocalToCloud,
   recordAuditLog,
+  type RecoverableEntry,
   resolveSyncConflict,
+  restoreRecoveredAuditEntries,
   saveLocalAndQueue,
+  scanRecoverableAuditEntries,
 } from '../services/syncEngine';
 import { getDefaultBusinessSettings } from '../utils/seedData';
 import {
@@ -112,6 +116,7 @@ const SESSION_CACHE_KEY = 'jain_payroll_offline_session_v1';
 const DEMO_PURGED_KEY = 'jain_demo_data_purged_v1';
 const PRORATA_DRAFT_RECALC_KEY = 'jain_attendance_prorata_recalc_v2';
 const THEME_STORAGE_KEY = 'jain_payroll_theme_v1';
+const DISMISSED_RECOVERY_KEY = 'jain_dismissed_recovery_ids_v1';
 
 function safeStorageGet(key: string): string | null {
   try {
@@ -162,6 +167,7 @@ interface AppContextValue {
   pendingSyncCount: number;
   lastSyncedAt: number | null;
   conflicts: SyncConflict[];
+  recoverableEntries: RecoverableEntry[];
   settings: BusinessSettings;
   employees: Employee[];
   attendance: AttendanceRecord[];
@@ -179,6 +185,9 @@ interface AppContextValue {
   dismissToast: (id: string) => void;
   refreshFromLocal: () => Promise<void>;
   syncNow: (options?: { silent?: boolean }) => Promise<void>;
+  pushDeviceDataToCloud: () => Promise<void>;
+  restoreMissingEntries: (selectedIds: string[]) => Promise<void>;
+  dismissRecoverableEntries: (ids?: string[]) => void;
   handleResolveConflict: (conflictId: string, resolution: 'keep_local' | 'accept_cloud') => Promise<void>;
   saveSettings: (updated: BusinessSettings) => Promise<void>;
   saveEmployee: (emp: Employee, isNew?: boolean) => Promise<void>;
@@ -260,6 +269,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
+  const [recoverableEntries, setRecoverableEntries] = useState<RecoverableEntry[]>([]);
 
   const [settings, setSettings] = useState<BusinessSettings>(() => getDefaultBusinessSettings());
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -406,7 +416,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const parts: string[] = [];
           if (pushRes.pushed > 0) parts.push(`${pushRes.pushed} uploaded`);
           if (pullRes.pulled > 0) parts.push(`${pullRes.pulled} updated`);
-          if (pullRes.pruned > 0) parts.push(`${pullRes.pruned} removed`);
           if (parts.length > 0) {
             notify(`Cloud sync complete (${parts.join(', ')}).`, 'success');
           } else {
@@ -1371,6 +1380,136 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [getAdminEmailsList, isOnline, logAction, notify, refreshFromLocal]
   );
 
+  const pushDeviceDataToCloud = useCallback(async () => {
+    if (syncInFlight.current) return;
+    if (!navigator.onLine || !auth.currentUser) {
+      notify('Connect to the internet and sign in before pushing local data to cloud.', 'error');
+      return;
+    }
+    syncInFlight.current = true;
+    setIsSyncing(true);
+    try {
+      const res = await pushAllLocalToCloud();
+      await refreshFromLocal();
+      const finishedAt = Date.now();
+      setLastSyncedAt(finishedAt);
+      lastSyncFinishedAtRef.current = finishedAt;
+      if (res.failed > 0) {
+        notify(
+          `Uploaded ${res.pushed} record(s), but ${res.failed} failed to upload. Please retry.`,
+          'error'
+        );
+      } else {
+        notify(
+          `Uploaded ${res.pushed} local record(s) to Cloud Firestore. Refresh your other device/app to sync.`,
+          'success'
+        );
+      }
+    } catch (err) {
+      console.error('Push device data failed:', err);
+      notify('Could not push local data to cloud. Please try again.', 'error');
+    } finally {
+      syncInFlight.current = false;
+      setIsSyncing(false);
+    }
+  }, [notify, refreshFromLocal]);
+
+  // Scan append-only local activity logs for any missing advance or attendance entries
+  useEffect(() => {
+    if (!authReady || (role !== 'SUPER_ADMIN' && role !== 'ACCOUNTS_ADMIN')) {
+      setRecoverableEntries([]);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const found = await scanRecoverableAuditEntries(getAdminEmailsList());
+        if (cancelled) return;
+        let dismissedSet = new Set<string>();
+        const raw = safeStorageGet(DISMISSED_RECOVERY_KEY);
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) dismissedSet = new Set(parsed.map(String));
+          } catch {
+            // ignore corrupted list
+          }
+        }
+        setRecoverableEntries(found.filter((entry) => !dismissedSet.has(entry.id)));
+      } catch (err) {
+        console.warn('Recoverable entry scan warning:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, role, employees.length, advances.length, attendance.length, auditLogs.length, getAdminEmailsList]);
+
+  const dismissRecoverableEntries = useCallback(
+    (ids?: string[]) => {
+      const targetIds = ids && ids.length > 0 ? ids : recoverableEntries.map((e) => e.id);
+      let existing: string[] = [];
+      const raw = safeStorageGet(DISMISSED_RECOVERY_KEY);
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) existing = parsed.map(String);
+        } catch {
+          existing = [];
+        }
+      }
+      const nextDismissed = Array.from(new Set([...existing, ...targetIds]));
+      safeStorageSet(DISMISSED_RECOVERY_KEY, JSON.stringify(nextDismissed));
+      const targetSet = new Set(targetIds);
+      setRecoverableEntries((prev) => prev.filter((e) => !targetSet.has(e.id)));
+    },
+    [recoverableEntries]
+  );
+
+  const restoreMissingEntries = useCallback(
+    async (selectedIds: string[]) => {
+      const idSet = new Set(selectedIds);
+      const chosen = recoverableEntries.filter((e) => idSet.has(e.id));
+      if (chosen.length === 0) return;
+
+      syncInFlight.current = true;
+      setIsSyncing(true);
+      try {
+        const res = await restoreRecoveredAuditEntries(chosen);
+        if (res.affectedEmployeeIds.length > 0) {
+          await refreshDraftPayrollsForEmployees(res.affectedEmployeeIds, res.affectedDates);
+          if (navigator.onLine) {
+            await flushSyncQueue();
+          }
+        }
+        await refreshFromLocal();
+        const finishedAt = Date.now();
+        setLastSyncedAt(finishedAt);
+        lastSyncFinishedAtRef.current = finishedAt;
+
+        const parts: string[] = [];
+        if (res.restoredAdvances > 0) parts.push(`${res.restoredAdvances} salary advance(s)`);
+        if (res.restoredAttendance > 0) parts.push(`${res.restoredAttendance} attendance record(s)`);
+
+        if (res.syncResult.failed > 0) {
+          notify(
+            `Restored ${parts.join(' and ')} locally, but ${res.syncResult.failed} failed to upload. Tap Sync to retry.`,
+            'error'
+          );
+        } else {
+          notify(
+            `Restored ${parts.join(' and ')} and synced to Cloud Firestore! Refresh your installed app to see them there too.`,
+            'success'
+          );
+        }
+      } finally {
+        syncInFlight.current = false;
+        setIsSyncing(false);
+      }
+    },
+    [notify, recoverableEntries, refreshDraftPayrollsForEmployees, refreshFromLocal]
+  );
+
   const handleResolveConflict = useCallback(
     async (conflictId: string, resolution: 'keep_local' | 'accept_cloud') => {
       await resolveSyncConflict(conflictId, resolution);
@@ -1405,6 +1544,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pendingSyncCount,
       lastSyncedAt,
       conflicts,
+      recoverableEntries,
       settings,
       employees,
       attendance,
@@ -1422,6 +1562,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dismissToast,
       refreshFromLocal,
       syncNow,
+      pushDeviceDataToCloud,
+      restoreMissingEntries,
+      dismissRecoverableEntries,
       handleResolveConflict,
       saveSettings,
       saveEmployee,
@@ -1460,6 +1603,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pendingSyncCount,
       lastSyncedAt,
       conflicts,
+      recoverableEntries,
       settings,
       employees,
       attendance,
@@ -1477,6 +1621,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dismissToast,
       refreshFromLocal,
       syncNow,
+      pushDeviceDataToCloud,
+      restoreMissingEntries,
+      dismissRecoverableEntries,
       handleResolveConflict,
       saveSettings,
       saveEmployee,

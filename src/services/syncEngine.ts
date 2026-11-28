@@ -19,7 +19,11 @@ import {
 import { localDb } from './dexieDb';
 import { DEMO_EMPLOYEE_EMAILS, DEMO_EMPLOYEE_NAMES } from '../utils/seedData';
 import type {
+  AttendanceMethod,
+  AttendanceRecord,
+  AttendanceStatus,
   AuditLog,
+  SalaryAdvance,
   SyncCollectionName,
   SyncConflict,
   SyncQueueItem,
@@ -408,34 +412,15 @@ export async function pullCloudToLocal(role: UserRole): Promise<PullCloudResult>
 
         const remoteTs = Number(remote.clientUpdatedAt || 0);
         const localTs = Number(existingLocal?.clientUpdatedAt || 0);
-        // When no local edit is queued, Cloud Firestore is authoritative even across device clock skew
-        if (!existingLocal || remoteTs !== localTs) {
+        if (!existingLocal || remoteTs >= localTs) {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           await (table as any).put(remote);
           result.pulled++;
         }
       }
-
-      // Reconcile deletions: remove stale local records that were deleted/cleared in Cloud Firestore
-      // (skipping append-only auditLogs and any items still waiting in the local offline syncQueue)
-      if (colName !== 'auditLogs') {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const localRows = (await (table as any).toArray()) as Array<Record<string, unknown>>;
-        const staleLocalIds: string[] = [];
-        for (const row of localRows) {
-          const localKey = colName === 'admins' ? String(row.uid || '') : String(row.id || '');
-          if (!localKey) continue;
-          if (colName === 'admins' && localKey === uid) continue;
-          if (!remoteIds.has(localKey) && !pendingQueueKeys.has(`${colName}:${localKey}`)) {
-            staleLocalIds.push(localKey);
-          }
-        }
-        if (staleLocalIds.length > 0) {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          await (table as any).bulkDelete(staleLocalIds);
-          result.pruned += staleLocalIds.length;
-        }
-      }
+      // NOTE: Never silently delete local records that are absent from cloud during pull.
+      // Local-only entries may represent valid unsynced work from this device and must be preserved.
+      void remoteIds;
     } catch (err) {
       result.failedCollections.push(colName);
       handleFirestoreError(err, OperationType.LIST, colName, false);
@@ -820,4 +805,321 @@ export async function clearAllOperationalData(isSuperAdmin: boolean): Promise<vo
       }
     }
   }
+}
+
+// Push all current local operational data from this device up to Cloud Firestore
+export async function pushAllLocalToCloud(): Promise<SyncRunResult> {
+  const pushCollections: SyncCollectionName[] = [
+    'settings',
+    'employees',
+    'attendance',
+    'attendanceCorrections',
+    'leaves',
+    'advances',
+    'payrolls',
+    'salaryPayments',
+  ];
+
+  const now = Date.now();
+  for (const colName of pushCollections) {
+    const table = COLLECTION_TABLE_MAP[colName]();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rows = (await (table as any).toArray()) as Array<Record<string, unknown>>;
+    for (const row of rows) {
+      const docId = String(row.id || '');
+      if (!docId) continue;
+      const updatedRow: Record<string, unknown> = {
+        ...row,
+        clientUpdatedAt: Math.max(Number(row.clientUpdatedAt || 0), now),
+      };
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await (table as any).put(updatedRow);
+      await enqueueMutation({
+        collection: colName,
+        docId,
+        operation: 'upsert',
+        payload: updatedRow,
+        baseClientUpdatedAt: 0, // Explicit device-to-cloud sync
+      });
+    }
+  }
+
+  return flushSyncQueue();
+}
+
+export interface RecoverableEntry {
+  id: string;
+  type: 'advance' | 'attendance';
+  employeeId: string;
+  employeeName: string;
+  date: string;
+  amount?: number;
+  status?: AttendanceStatus;
+  summary: string;
+  timestampIso: string;
+  advancePayload?: SalaryAdvance;
+  attendancePayload?: AttendanceRecord;
+}
+
+const VALID_ATT_STATUSES = new Set<AttendanceStatus>([
+  'present',
+  'absent',
+  'half_day',
+  'paid_leave',
+  'medical_leave',
+  'unpaid_leave',
+  'weekly_off',
+  'holiday',
+]);
+
+const VALID_ATT_METHODS = new Set<AttendanceMethod>([
+  'manual',
+  'mobile',
+  'gps',
+  'qr',
+  'biometric',
+]);
+
+function toLocalIsoDate(isoTimestamp: string): string {
+  const dt = new Date(isoTimestamp);
+  if (Number.isNaN(dt.getTime())) {
+    return isoTimestamp.slice(0, 10);
+  }
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+// Scan append-only local auditLogs for advances & attendance records missing from local tables
+export async function scanRecoverableAuditEntries(
+  adminEmails: string[]
+): Promise<RecoverableEntry[]> {
+  const [logs, employees, existingAdvances, existingAttendance] = await Promise.all([
+    localDb.auditLogs.toArray(),
+    localDb.employees.toArray(),
+    localDb.advances.toArray(),
+    localDb.attendance.toArray(),
+  ]);
+
+  if (logs.length === 0 || employees.length === 0) return [];
+
+  const empById = new Map(employees.map((e) => [e.id, e]));
+  const empByName = new Map(employees.map((e) => [e.fullName.trim().toLowerCase(), e]));
+  const existingAdvanceIds = new Set(existingAdvances.map((a) => a.id));
+  const existingAttendanceIds = new Set(existingAttendance.map((a) => a.id));
+  const safeAdminEmails = Array.from(
+    new Set([BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ...adminEmails])
+  ).slice(0, 10);
+
+  // Sort oldest -> newest so latest log per entityId wins
+  const sortedLogs = [...logs].sort((a, b) =>
+    (a.timestampIso || '').localeCompare(b.timestampIso || '')
+  );
+
+  const latestAdvanceLog = new Map<string, AuditLog>();
+  const latestAttendanceLog = new Map<string, AuditLog>();
+
+  for (const log of sortedLogs) {
+    if (
+      log.entityType === 'advances' &&
+      (log.action === 'CREATE_ADVANCE' || log.action === 'UPDATE_ADVANCE')
+    ) {
+      latestAdvanceLog.set(log.entityId, log);
+    } else if (log.entityType === 'attendance' && log.action === 'MARK_ATTENDANCE') {
+      latestAttendanceLog.set(log.entityId, log);
+    }
+  }
+
+  const recoverable: RecoverableEntry[] = [];
+  const now = Date.now();
+
+  // 1. Missing Salary Advances
+  for (const [advId, log] of latestAdvanceLog.entries()) {
+    if (existingAdvanceIds.has(advId)) continue;
+    if (!/^[a-zA-Z0-9_-]+$/.test(advId)) continue;
+
+    const match = log.summary.match(
+      /^(?:Issued|Updated) salary advance of INR ([\d.,]+) for (.+)$/i
+    );
+    if (!match) continue;
+
+    const amount = Math.round(Number(match[1].replace(/,/g, '')) * 100) / 100;
+    const empNameRaw = match[2].trim();
+    if (!Number.isFinite(amount) || amount <= 0) continue;
+
+    const emp = empByName.get(empNameRaw.toLowerCase());
+    if (!emp) continue;
+
+    const advanceDate = toLocalIsoDate(log.timestampIso);
+    const payload: SalaryAdvance = {
+      id: advId,
+      employeeId: emp.id,
+      employeeName: emp.fullName.slice(0, 120),
+      employeeUid: (emp.employeeUid || '').slice(0, 128),
+      advanceDate,
+      amount,
+      monthlyRecoveryAmount: amount,
+      recoveredAmount: 0,
+      outstandingBalance: amount,
+      reason: 'Salary Advance',
+      status: 'active',
+      recordedBy: (log.actorName || 'Admin').slice(0, 120),
+      adminEmails: safeAdminEmails,
+      clientUpdatedAt: now,
+    };
+
+    recoverable.push({
+      id: advId,
+      type: 'advance',
+      employeeId: emp.id,
+      employeeName: emp.fullName,
+      date: advanceDate,
+      amount,
+      summary: log.summary,
+      timestampIso: log.timestampIso,
+      advancePayload: payload,
+    });
+  }
+
+  // 2. Missing Attendance Entries
+  for (const [attId, log] of latestAttendanceLog.entries()) {
+    if (existingAttendanceIds.has(attId)) continue;
+    if (!/^[a-zA-Z0-9_-]+$/.test(attId)) continue;
+
+    const match = log.summary.match(
+      /^Marked (.+?) as ([A-Z_]+) \(([^)]+)\) on (\d{4}-\d{2}-\d{2})$/i
+    );
+    if (!match) continue;
+
+    const empNameRaw = match[1].trim();
+    const rawStatus = match[2].toLowerCase() as AttendanceStatus;
+    const rawMethod = match[3].toLowerCase() as AttendanceMethod;
+    const dateISO = match[4];
+
+    if (!VALID_ATT_STATUSES.has(rawStatus)) continue;
+    const method: AttendanceMethod = VALID_ATT_METHODS.has(rawMethod) ? rawMethod : 'manual';
+
+    // Prefer exact employeeId prefix from deterministic docId `${employeeId}_${YYYY-MM-DD}`
+    const expectedSuffix = `_${dateISO}`;
+    const derivedEmpId = attId.endsWith(expectedSuffix)
+      ? attId.slice(0, attId.length - expectedSuffix.length)
+      : '';
+    const emp =
+      (derivedEmpId ? empById.get(derivedEmpId) : undefined) ||
+      empByName.get(empNameRaw.toLowerCase());
+    if (!emp) continue;
+
+    const workHours =
+      rawStatus === 'present'
+        ? emp.workingHours || 9
+        : rawStatus === 'half_day'
+        ? Math.max(1, Math.round(((emp.workingHours || 9) / 2) * 10) / 10)
+        : 0;
+
+    const payload: AttendanceRecord = {
+      id: `${emp.id}_${dateISO}`,
+      employeeId: emp.id,
+      employeeName: emp.fullName.slice(0, 120),
+      employeeUid: (emp.employeeUid || '').slice(0, 128),
+      date: dateISO,
+      status: rawStatus,
+      method,
+      shiftName: 'Regular Shift',
+      checkInTime:
+        rawStatus === 'present' || rawStatus === 'half_day'
+          ? (emp.shiftStartTime || '09:00').slice(0, 10)
+          : '',
+      checkOutTime: rawStatus === 'present' ? (emp.shiftEndTime || '18:00').slice(0, 10) : '',
+      workHours,
+      isLate: false,
+      lateMinutes: 0,
+      isEarlyDeparture: false,
+      earlyDepartureMinutes: 0,
+      overtimeHours: 0,
+      missingCheckOut: false,
+      checkInLat: 0,
+      checkInLng: 0,
+      checkOutLat: 0,
+      checkOutLng: 0,
+      distanceMeters: 0,
+      locationSuspicious: false,
+      suspiciousReason: '',
+      qrTokenUsed: '',
+      notes: 'Restored from activity log',
+      markedBy: (log.actorName || 'Admin').slice(0, 120),
+      adminEmails: safeAdminEmails,
+      clientUpdatedAt: now,
+    };
+
+    recoverable.push({
+      id: payload.id,
+      type: 'attendance',
+      employeeId: emp.id,
+      employeeName: emp.fullName,
+      date: dateISO,
+      status: rawStatus,
+      summary: log.summary,
+      timestampIso: log.timestampIso,
+      attendancePayload: payload,
+    });
+  }
+
+  return recoverable.sort((a, b) => b.timestampIso.localeCompare(a.timestampIso));
+}
+
+export async function restoreRecoveredAuditEntries(
+  entries: RecoverableEntry[]
+): Promise<{
+  restoredAdvances: number;
+  restoredAttendance: number;
+  affectedEmployeeIds: string[];
+  affectedDates: string[];
+  syncResult: SyncRunResult;
+}> {
+  let restoredAdvances = 0;
+  let restoredAttendance = 0;
+  const empIdSet = new Set<string>();
+  const dateSet = new Set<string>();
+  const now = Date.now();
+
+  for (const entry of entries) {
+    if (entry.type === 'advance' && entry.advancePayload) {
+      const payload: SalaryAdvance = {
+        ...entry.advancePayload,
+        clientUpdatedAt: now,
+      };
+      await saveLocalAndQueue(
+        'advances',
+        payload.id,
+        payload as unknown as Record<string, unknown>,
+        0
+      );
+      restoredAdvances++;
+      empIdSet.add(payload.employeeId);
+    } else if (entry.type === 'attendance' && entry.attendancePayload) {
+      const payload: AttendanceRecord = {
+        ...entry.attendancePayload,
+        clientUpdatedAt: now,
+      };
+      await saveLocalAndQueue(
+        'attendance',
+        payload.id,
+        payload as unknown as Record<string, unknown>,
+        0
+      );
+      restoredAttendance++;
+      empIdSet.add(payload.employeeId);
+      dateSet.add(payload.date);
+    }
+  }
+
+  const syncResult = await flushSyncQueue();
+  return {
+    restoredAdvances,
+    restoredAttendance,
+    affectedEmployeeIds: Array.from(empIdSet),
+    affectedDates: Array.from(dateSet),
+    syncResult,
+  };
 }
