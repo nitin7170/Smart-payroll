@@ -108,7 +108,7 @@ export interface NavigationIntent {
   openAddEmployee?: boolean;
   salaryTemplateId?: string;
   employeeSearch?: string;
-  payrollViewTab?: 'cycles' | 'statements' | 'history' | 'templates';
+  payrollViewTab?: 'cycles' | 'statements' | 'history' | 'templates' | 'bonus_planner';
   payrollEmployeeId?: string;
   payrollRecordId?: string;
 }

@@ -80,9 +80,10 @@ import { BilingualDigestModal } from './payroll/BilingualDigestModal';
 import { PayslipCustomizationModal } from './payroll/PayslipCustomizationModal';
 import { SalaryTemplatesScreen } from './payroll/SalaryTemplatesScreen';
 import { NetSalaryCalculatorModal } from './payroll/NetSalaryCalculatorModal';
+import { BonusIncrementPlannerScreen } from './payroll/BonusIncrementPlannerScreen';
 
 type OverviewTab = 'overview' | 'generate' | 'pending' | 'approved' | 'paid';
-type PayrollScreen = 'overview' | 'detail' | 'tools' | 'history' | 'templates';
+type PayrollScreen = 'overview' | 'detail' | 'tools' | 'history' | 'templates' | 'bonus_planner';
 
 interface DisplayPayrollRow {
   key: string;
@@ -288,6 +289,8 @@ export const PayrollView: React.FC = () => {
       setScreen('history');
     } else if (navigationIntent.payrollViewTab === 'templates') {
       setScreen('templates');
+    } else if (navigationIntent.payrollViewTab === 'bonus_planner') {
+      setScreen('bonus_planner');
     } else if (navigationIntent.payrollViewTab === 'cycles') {
       setScreen('overview');
       setOverviewTab('generate');
@@ -1098,6 +1101,41 @@ export const PayrollView: React.FC = () => {
     );
   }
 
+  // ============================================================================
+  // SCREEN 6: FESTIVAL BONUS & BULK INCREMENT PLANNER
+  // ============================================================================
+  if (screen === 'bonus_planner') {
+    return (
+      <BonusIncrementPlannerScreen
+        employees={employees}
+        attendance={attendance}
+        leaves={leaves}
+        payrolls={payrolls}
+        advances={advances}
+        settings={settings}
+        canManagePayroll={canManage}
+        canManageEmployees={canManageEmployees}
+        adminEmails={getAdminEmailsList()}
+        onBack={() => setScreen('overview')}
+        onApplyBonusBatch={async (recordsToSave, summaryLabel) => {
+          await saveBulkPayrolls(recordsToSave, summaryLabel);
+        }}
+        onApplyIncrementBatch={async (updatedEmployees) => {
+          for (const emp of updatedEmployees) {
+            await saveEmployee(emp, false);
+          }
+          notify(
+            `Updated salary structure for ${updatedEmployees.length} employee${
+              updatedEmployees.length === 1 ? '' : 's'
+            }. Open draft payrolls recalculated.`,
+            'success'
+          );
+        }}
+        onNotify={notify}
+      />
+    );
+  }
+
   const renderSharedModals = () => {
     const sampleRec =
       (screen === 'detail' && detailContext
@@ -1172,6 +1210,14 @@ export const PayrollView: React.FC = () => {
             <span>Calculate &amp; Recalculate Payroll</span>
           </button>
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setScreen('bonus_planner')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <Gift className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span>Bonus &amp; Hikes</span>
+            </button>
             <button
               type="button"
               onClick={() => setNetCalcOpen(true)}
@@ -3420,6 +3466,16 @@ export const PayrollView: React.FC = () => {
               <span className="sm:hidden">Clear</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setScreen('bonus_planner')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold shadow-2xs hover:bg-slate-50 dark:hover:bg-slate-800 transition whitespace-nowrap"
+            title="Simulate and batch-apply festival bonuses and bulk salary increments"
+          >
+            <Gift className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+            <span className="hidden sm:inline">Bonus &amp; Hikes</span>
+            <span className="sm:hidden">Bonus</span>
+          </button>
           <button
             type="button"
             onClick={() => setNetCalcOpen(true)}
