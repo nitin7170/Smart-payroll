@@ -32,22 +32,47 @@ export function generatePayslipPDF(
 
   // Header Banner (Dark Navy #0B192C)
   doc.setFillColor(11, 25, 44);
-  doc.rect(0, 0, pageWidth, 36, 'F');
+  doc.rect(0, 0, pageWidth, 38, 'F');
 
   // Emerald Accent Rule
   doc.setFillColor(5, 150, 105);
-  doc.rect(0, 36, pageWidth, 2, 'F');
+  doc.rect(0, 38, pageWidth, 2, 'F');
+
+  const effectiveLogoUrl = (settings.payslipLogoUrl || settings.businessLogoUrl || '').trim();
+  const effectiveAddress = (
+    settings.payslipAddress ||
+    settings.officeAddress ||
+    'Authorized Payroll Statement'
+  ).trim();
+  const showBankDetails = settings.payslipShowBankDetails !== false;
+
+  let textStartX = 14;
+  if (effectiveLogoUrl && effectiveLogoUrl.startsWith('data:image/')) {
+    try {
+      const format = effectiveLogoUrl.includes('image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(effectiveLogoUrl, format, 14, 7.5, 22, 22);
+      textStartX = 40;
+    } catch {
+      // Ignore malformed logo data URL and render text cleanly
+    }
+  }
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(17);
-  doc.text(settings.businessName.toUpperCase(), 14, 15);
+  doc.setFontSize(16);
+  doc.text(settings.businessName.toUpperCase(), textStartX, 15);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
+  doc.setFontSize(8.5);
   doc.setTextColor(203, 213, 225);
-  doc.text(settings.officeAddress || 'Authorized Payroll Statement', 14, 22);
-  doc.text('JAIN ATTENDANCE & PAYROLL MANAGEMENT SYSTEM', 14, 29);
+  const maxAddrWidth = Math.max(60, pageWidth - textStartX - 66);
+  const addressLines = doc.splitTextToSize(effectiveAddress, maxAddrWidth).slice(0, 2);
+  doc.text(addressLines, textStartX, 21.5);
+  doc.text(
+    'PAYROLL STATEMENT',
+    textStartX,
+    addressLines.length > 1 ? 33 : 29.5
+  );
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
@@ -65,27 +90,40 @@ export function generatePayslipPDF(
   );
 
   // Employee Details Table
+  const empDetailRows: string[][] = [
+    ['Employee Name', payroll.employeeName, 'Employee ID', employee?.employeeCode || payroll.employeeId],
+    ['Designation', payroll.designation || employee?.designation || '—', 'Department', payroll.department || employee?.department || '—'],
+    ['Joining Date', formatDateDDMMYYYY(payroll.joiningDate || employee?.joiningDate || ''), 'Payroll Start Date', formatDateDDMMYYYY(payroll.payrollStartDate || '')],
+    ['Mobile', employee?.mobile || '—', 'Payroll End Date', formatDateDDMMYYYY(payroll.payrollEndDate || '')],
+  ];
+  if (showBankDetails) {
+    empDetailRows.push([
+      'Employee Bank',
+      employee?.bankName || '—',
+      'Account / IFSC',
+      employee?.bankAccountNumber
+        ? `${employee.bankAccountNumber}${employee.bankIfsc ? ` (${employee.bankIfsc})` : ''}`
+        : employee?.upiId
+        ? `UPI: ${employee.upiId}`
+        : '—',
+    ]);
+  }
+  empDetailRows.push([
+    'Payment Status',
+    payroll.status.toUpperCase(),
+    'Payment Date / Ref',
+    payroll.paymentDate
+      ? `${formatDateDDMMYYYY(payroll.paymentDate)} · ${payroll.transactionRef || payroll.paymentMethod.toUpperCase()}`
+      : 'Pending Disbursement',
+  ]);
+
   autoTable(doc, {
-    startY: 44,
+    startY: 46,
     theme: 'grid',
     headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 9 },
     styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [30, 41, 59], lineColor: [226, 232, 240] },
     head: [['Employee Information', '', 'Payroll Cycle & Banking', '']],
-    body: [
-      ['Employee Name', payroll.employeeName, 'Employee ID', employee?.employeeCode || payroll.employeeId],
-      ['Designation', payroll.designation || employee?.designation || '—', 'Department', payroll.department || employee?.department || '—'],
-      ['Joining Date', formatDateDDMMYYYY(payroll.joiningDate || employee?.joiningDate || ''), 'Payroll Start Date', formatDateDDMMYYYY(payroll.payrollStartDate || '')],
-      ['Mobile', employee?.mobile || '—', 'Payroll End Date', formatDateDDMMYYYY(payroll.payrollEndDate || '')],
-      ['Bank Name', employee?.bankName || '—', 'Account / IFSC', employee?.bankAccountNumber ? `${employee.bankAccountNumber} (${employee.bankIfsc})` : '—'],
-      [
-        'Payment Status',
-        payroll.status.toUpperCase(),
-        'Payment Date / Ref',
-        payroll.paymentDate
-          ? `${formatDateDDMMYYYY(payroll.paymentDate)} · ${payroll.transactionRef || payroll.paymentMethod.toUpperCase()}`
-          : 'Pending Disbursement',
-      ],
-    ],
+    body: empDetailRows,
     columnStyles: {
       0: { fontStyle: 'bold', cellWidth: 34, fillColor: [248, 250, 252] },
       1: { cellWidth: 57 },
@@ -235,8 +273,47 @@ export function generatePayslipPDF(
     afterEarnY + 18
   );
 
+  // Optional Employer / Disbursing Bank Details Section
+  const hasCompanyBank =
+    showBankDetails &&
+    Boolean(
+      settings.payslipBankName?.trim() ||
+        settings.payslipBankAccountNumber?.trim() ||
+        settings.payslipBankIfsc?.trim() ||
+        settings.payslipBankBranch?.trim()
+    );
+
+  let nextSectionY = afterEarnY + 30;
+  if (hasCompanyBank) {
+    autoTable(doc, {
+      startY: afterEarnY + 29,
+      theme: 'grid',
+      headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 8.5 },
+      styles: { fontSize: 8, cellPadding: 2.2, textColor: [30, 41, 59], lineColor: [226, 232, 240] },
+      head: [['Employer / Disbursing Bank Details', '', '', '']],
+      body: [[
+        'Bank Name',
+        settings.payslipBankName?.trim() || '—',
+        'Account No.',
+        settings.payslipBankAccountNumber?.trim() || '—',
+      ], [
+        'IFSC Code',
+        settings.payslipBankIfsc?.trim() || '—',
+        'Branch / UPI',
+        settings.payslipBankBranch?.trim() || '—',
+      ]],
+      columnStyles: {
+        0: { fontStyle: 'bold', cellWidth: 28, fillColor: [248, 250, 252] },
+        1: { cellWidth: 63 },
+        2: { fontStyle: 'bold', cellWidth: 28, fillColor: [248, 250, 252] },
+        3: { cellWidth: 63 },
+      },
+    });
+    nextSectionY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6;
+  }
+
   // Signatures & Footer
-  const sigY = afterEarnY + 40;
+  const sigY = Math.min(272, nextSectionY + 14);
   doc.setDrawColor(148, 163, 184);
   doc.line(14, sigY, 74, sigY);
   doc.line(pageWidth - 74, sigY, pageWidth - 14, sigY);

@@ -7,6 +7,7 @@ import {
   Check,
   ChevronRight,
   Clock,
+  Coins,
   Crosshair,
   Database,
   MapPin,
@@ -25,6 +26,7 @@ import {
 import { useApp } from '../context/AppContext';
 import type {
   BusinessSettings,
+  Employee,
   EndOfMonthPolicy,
   MedicalLeavePayMode,
   PayrollCycleMode,
@@ -32,11 +34,13 @@ import type {
 } from '../types/models';
 import { computeShiftDurationHours, formatDateDDMMYYYY } from '../utils/calculations';
 import { PWAInstallButton } from './PWAInstallButton';
+import { OvertimeConfigPanel } from './settings/OvertimeConfigPanel';
 
 type SettingsSectionId =
   | 'profile'
   | 'timings'
   | 'grace_overtime'
+  | 'overtime_config'
   | 'security'
   | 'gps_locations'
   | 'payroll_policy'
@@ -68,16 +72,22 @@ export const SettingsView: React.FC = () => {
     can,
     isSyncing,
     saveSettings,
+    saveEmployee,
     pushDeviceDataToCloud,
     clearAttendanceAndSalaryEntries,
     notify,
   } = useApp();
   const canEdit = can('manage_settings');
+  const canEditRates = can('manage_employees');
   const isSuperAdmin = role === 'SUPER_ADMIN';
 
   const [form, setForm] = useState<BusinessSettings>(settings);
   const [activeSection, setActiveSection] = useState<SettingsSectionId | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Per-employee hourly overtime rate drafts (keyed by employee ID)
+  const [otDraftRates, setOtDraftRates] = useState<Record<string, string>>({});
+  const [savingOtRates, setSavingOtRates] = useState(false);
 
   const [newLocName, setNewLocName] = useState('');
   const [newLocLat, setNewLocLat] = useState('');
@@ -98,13 +108,34 @@ export const SettingsView: React.FC = () => {
     setForm(settings);
   }, [settings]);
 
+  const parseSafeHourlyRate = (raw: string | undefined, fallback = 0): number => {
+    if (raw === undefined || raw.trim() === '') return fallback;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < 0) return 0;
+    return Math.min(100000, Math.round(n * 100) / 100);
+  };
+
+  const dirtyOtEmployeeIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const emp of employees) {
+      if (otDraftRates[emp.id] === undefined) continue;
+      const nextVal = parseSafeHourlyRate(otDraftRates[emp.id], 0);
+      const currVal = Math.round((Number(emp.overtimeRatePerHour) || 0) * 100) / 100;
+      if (nextVal !== currVal) {
+        ids.push(emp.id);
+      }
+    }
+    return ids;
+  }, [employees, otDraftRates]);
+
   const hasUnsavedChanges = useMemo(() => {
+    if (dirtyOtEmployeeIds.length > 0) return true;
     try {
       return JSON.stringify(form) !== JSON.stringify(settings);
     } catch {
       return false;
     }
-  }, [form, settings]);
+  }, [form, settings, dirtyOtEmployeeIds.length]);
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -214,6 +245,39 @@ export const SettingsView: React.FC = () => {
     });
   };
 
+  const saveSingleEmployeeOvertimeRate = async (emp: Employee) => {
+    if (!canEditRates) return;
+    const nextRate = parseSafeHourlyRate(otDraftRates[emp.id], emp.overtimeRatePerHour || 0);
+    await saveEmployee({ ...emp, overtimeRatePerHour: nextRate }, false);
+    setOtDraftRates((prev) => {
+      const next = { ...prev };
+      delete next[emp.id];
+      return next;
+    });
+  };
+
+  const saveAllDirtyOvertimeRates = async () => {
+    if (!canEditRates || dirtyOtEmployeeIds.length === 0 || savingOtRates) return;
+    setSavingOtRates(true);
+    try {
+      const targets = employees.filter((e) => dirtyOtEmployeeIds.includes(e.id));
+      for (const emp of targets) {
+        const nextRate = parseSafeHourlyRate(otDraftRates[emp.id], emp.overtimeRatePerHour || 0);
+        await saveEmployee({ ...emp, overtimeRatePerHour: nextRate }, false);
+      }
+      setOtDraftRates((prev) => {
+        const next = { ...prev };
+        for (const emp of targets) delete next[emp.id];
+        return next;
+      });
+      if (targets.length > 1) {
+        notify(`Saved hourly overtime rates for ${targets.length} employees.`, 'success');
+      }
+    } finally {
+      setSavingOtRates(false);
+    }
+  };
+
   const handleSave = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!canEdit || saving) return;
@@ -228,11 +292,29 @@ export const SettingsView: React.FC = () => {
         ...form,
         businessName: form.businessName.trim(),
         officeAddress: form.officeAddress.trim(),
+        perfectAttendanceBonusAmount: Math.min(
+          50000,
+          Math.max(0, Math.round(Number(form.perfectAttendanceBonusAmount ?? 500) || 0))
+        ),
+        advanceRiskThresholdPct: Math.min(
+          100,
+          Math.max(10, Math.round(Number(form.advanceRiskThresholdPct ?? 40) || 40))
+        ),
       });
+      if (canEditRates && dirtyOtEmployeeIds.length > 0) {
+        await saveAllDirtyOvertimeRates();
+      }
     } finally {
       setSaving(false);
     }
   };
+
+  const activeCustomOtSummary = useMemo(() => {
+    if (!form.overtimeEnabled) return 'OT Disabled';
+    const active = employees.filter((e) => e.status === 'active');
+    const customCount = active.filter((e) => (Number(e.overtimeRatePerHour) || 0) > 0).length;
+    return `${customCount}/${active.length} custom rates`;
+  }, [employees, form.overtimeEnabled]);
 
   const weeklyOffSummary = useMemo(() => {
     if (form.weeklyOffDays.length === 0) return 'No weekly off set';
@@ -277,6 +359,15 @@ export const SettingsView: React.FC = () => {
       iconBg: 'bg-[#FFEDD5] dark:bg-orange-950/70',
       iconColor: 'text-[#EA580C] dark:text-orange-400',
       icon: Timer,
+    },
+    {
+      id: 'overtime_config',
+      title: 'Overtime Configuration',
+      subtitle: 'Define hourly overtime pay rates per employee',
+      badge: activeCustomOtSummary,
+      iconBg: 'bg-[#DCFCE7] dark:bg-emerald-950/70',
+      iconColor: 'text-[#16A34A] dark:text-emerald-400',
+      icon: Coins,
     },
     {
       id: 'security',
@@ -626,6 +717,28 @@ export const SettingsView: React.FC = () => {
         </div>
       )}
 
+      {activeSection === 'overtime_config' && (
+        <OvertimeConfigPanel
+          employees={employees}
+          settingsForm={form}
+          onChangeSettings={(patch) => setForm((prev) => ({ ...prev, ...patch }))}
+          draftRates={otDraftRates}
+          onChangeDraftRate={(employeeId, rawValue) =>
+            setOtDraftRates((prev) => ({ ...prev, [employeeId]: rawValue }))
+          }
+          onBulkStageRates={(updates) =>
+            setOtDraftRates((prev) => ({ ...prev, ...updates }))
+          }
+          onSaveSingleEmployeeRate={saveSingleEmployeeOvertimeRate}
+          onSaveAllDirtyRates={saveAllDirtyOvertimeRates}
+          onDiscardDirtyRates={() => setOtDraftRates({})}
+          canEditSettings={canEdit}
+          canEditRates={canEditRates}
+          savingRates={savingOtRates}
+          dirtyEmployeeIds={dirtyOtEmployeeIds}
+        />
+      )}
+
       {activeSection === 'security' && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-3xl p-5 shadow-[0_4px_16px_rgba(15,23,42,0.05)] space-y-4 text-xs">
           <div>
@@ -899,6 +1012,58 @@ export const SettingsView: React.FC = () => {
                 }
                 className="w-full px-3.5 py-2.5 font-mono text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50/70 dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-50"
               />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
+                Perfect Attendance Monthly Bonus (₹)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={50000}
+                step={50}
+                disabled={!canEdit}
+                value={form.perfectAttendanceBonusAmount ?? 500}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    perfectAttendanceBonusAmount: Math.min(
+                      50000,
+                      Math.max(0, Number(e.target.value) || 0)
+                    ),
+                  })
+                }
+                className="w-full px-3.5 py-2.5 font-mono text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50/70 dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-50"
+              />
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                Suggested bonus in Dashboard &amp; Payroll for staff with zero absences and zero late arrivals this month (set 0 to disable).
+              </p>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
+                Advance Risk Alert Threshold (% of Salary)
+              </label>
+              <input
+                type="number"
+                min={10}
+                max={100}
+                step={5}
+                disabled={!canEdit}
+                value={form.advanceRiskThresholdPct ?? 40}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    advanceRiskThresholdPct: Math.min(
+                      100,
+                      Math.max(10, Number(e.target.value) || 40)
+                    ),
+                  })
+                }
+                className="w-full px-3.5 py-2.5 font-mono text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50/70 dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-50"
+              />
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                Flags staff on the Payout Planner when active salary advances reach or exceed this share of monthly salary.
+              </p>
             </div>
           </div>
 

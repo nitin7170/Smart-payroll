@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ArrowLeft,
+  Award,
   Banknote,
   BarChart3,
   Calculator,
@@ -18,10 +19,12 @@ import {
   Download,
   Edit3,
   Eye,
+  Flame,
   Gift,
   HandCoins,
   HeartPulse,
   Hourglass,
+  Languages,
   Layers,
   Lock,
   MoreVertical,
@@ -31,6 +34,7 @@ import {
   Search,
   Settings,
   Share2,
+  SlidersHorizontal,
   Trash2,
   Umbrella,
   Users,
@@ -64,6 +68,7 @@ import {
   isPayrollApprovedForPayment,
   isPayrollEditableStatus,
 } from '../services/paymentService';
+import { computePunctualityLeaderboard } from '../services/punctualityService';
 import {
   generatePaymentReceiptPDF,
   generatePayslipPDF,
@@ -71,9 +76,13 @@ import {
 } from '../utils/exports';
 import { SalaryPaymentModal } from './payroll/SalaryPaymentModal';
 import { PaymentHistoryScreen } from './payroll/PaymentHistoryScreen';
+import { BilingualDigestModal } from './payroll/BilingualDigestModal';
+import { PayslipCustomizationModal } from './payroll/PayslipCustomizationModal';
+import { SalaryTemplatesScreen } from './payroll/SalaryTemplatesScreen';
+import { NetSalaryCalculatorModal } from './payroll/NetSalaryCalculatorModal';
 
 type OverviewTab = 'overview' | 'generate' | 'pending' | 'approved' | 'paid';
-type PayrollScreen = 'overview' | 'detail' | 'tools' | 'history';
+type PayrollScreen = 'overview' | 'detail' | 'tools' | 'history' | 'templates';
 
 interface DisplayPayrollRow {
   key: string;
@@ -175,11 +184,17 @@ export const PayrollView: React.FC = () => {
     savePayroll,
     saveBulkPayrolls,
     deletePayroll,
+    saveEmployee,
+    saveSettings,
     clearAttendanceAndSalaryEntries,
     getAdminEmailsList,
   } = useApp();
 
   const canManage = can('manage_payroll');
+  const canCustomizePayslip = canManage || can('manage_settings');
+  const canManageEmployees = can('manage_employees');
+  const canEditTemplates = canManage || can('manage_settings') || canManageEmployees;
+  const savedTemplatesCount = (settings.salaryTemplates || []).length;
   const canDelete = can('delete_records');
   const isSuperAdmin = role === 'SUPER_ADMIN';
   const todayISO = getTodayISO();
@@ -187,6 +202,8 @@ export const PayrollView: React.FC = () => {
   const [clearPayrollModalOpen, setClearPayrollModalOpen] = useState(false);
   const [clearPayrollIncludeAdvances, setClearPayrollIncludeAdvances] = useState(false);
   const [clearingAllPayroll, setClearingAllPayroll] = useState(false);
+  const [payslipSetupOpen, setPayslipSetupOpen] = useState(false);
+  const [netCalcOpen, setNetCalcOpen] = useState(false);
 
   // Screen navigation: 'overview' (default) -> 'detail' -> 'history' -> 'tools'
   const [screen, setScreen] = useState<PayrollScreen>('overview');
@@ -230,6 +247,22 @@ export const PayrollView: React.FC = () => {
     notes: '',
   });
   const [paymentModalRecord, setPaymentModalRecord] = useState<PayrollRecord | null>(null);
+  const [bilingualDigestTarget, setBilingualDigestTarget] = useState<{
+    payroll: PayrollRecord;
+    employee: Employee;
+    previousMonthBalance: number;
+  } | null>(null);
+
+  const punctualitySummary = useMemo(
+    () =>
+      computePunctualityLeaderboard({
+        employees,
+        attendance,
+        settings,
+        todayISO,
+      }),
+    [employees, attendance, settings, todayISO]
+  );
 
   // Handle deep-links from Dashboard Quick Actions & Employee Profile
   useEffect(() => {
@@ -253,6 +286,8 @@ export const PayrollView: React.FC = () => {
       setHistoryInitialEmployeeId('all');
       setHistoryReturnScreen('overview');
       setScreen('history');
+    } else if (navigationIntent.payrollViewTab === 'templates') {
+      setScreen('templates');
     } else if (navigationIntent.payrollViewTab === 'cycles') {
       setScreen('overview');
       setOverviewTab('generate');
@@ -1002,13 +1037,132 @@ export const PayrollView: React.FC = () => {
   }
 
   // ============================================================================
+  // SCREEN 5: REUSABLE SALARY STRUCTURE TEMPLATES SCREEN
+  // ============================================================================
+  if (screen === 'templates') {
+    return (
+      <SalaryTemplatesScreen
+        settings={settings}
+        employees={employees}
+        canEditTemplates={canEditTemplates}
+        canManageEmployees={canManageEmployees}
+        onBack={() => setScreen('overview')}
+        onSaveTemplates={async (nextTemplates) => {
+          await saveSettings({
+            ...settings,
+            salaryTemplates: nextTemplates,
+          });
+        }}
+        onUseTemplateForNewEmployee={(tpl) => {
+          navigateTo('employees', {
+            openAddEmployee: true,
+            salaryTemplateId: tpl.id,
+          });
+        }}
+        onApplyTemplateToEmployees={async (tpl, targetEmployees, options) => {
+          for (const emp of targetEmployees) {
+            await saveEmployee(
+              {
+                ...emp,
+                monthlySalary: tpl.monthlySalary,
+                dailyWage: tpl.dailyWage,
+                overtimeRatePerHour: tpl.overtimeRatePerHour,
+                preferredPayoutMode: tpl.preferredPayoutMode || emp.preferredPayoutMode || '',
+                ...(options.updateShift
+                  ? {
+                      shiftStartTime: tpl.shiftStartTime,
+                      shiftEndTime: tpl.shiftEndTime,
+                      workingHours: tpl.workingHours,
+                      weeklyOff: tpl.weeklyOff,
+                    }
+                  : {}),
+                ...(options.updateRole
+                  ? {
+                      department: tpl.department || emp.department,
+                      designation: tpl.designation || emp.designation,
+                    }
+                  : {}),
+              },
+              false
+            );
+          }
+          notify(
+            `Applied "${tpl.name}" to ${targetEmployees.length} employee${
+              targetEmployees.length === 1 ? '' : 's'
+            }. Open draft payrolls updated.`,
+            'success'
+          );
+        }}
+        onNotify={notify}
+      />
+    );
+  }
+
+  const renderSharedModals = () => {
+    const sampleRec =
+      (screen === 'detail' && detailContext
+        ? detailContext.record || detailContext.displayRecord
+        : payrolls[0]) || null;
+    const sampleEmp =
+      (screen === 'detail' && detailContext
+        ? detailContext.employee
+        : sampleRec
+        ? employees.find((e) => e.id === sampleRec.employeeId)
+        : employees.find((e) => e.status === 'active')) || employees[0];
+
+    return (
+      <>
+        {bilingualDigestTarget && (
+          <BilingualDigestModal
+            payroll={bilingualDigestTarget.payroll}
+            employee={bilingualDigestTarget.employee}
+            settings={settings}
+            advances={advances}
+            previousMonthBalance={bilingualDigestTarget.previousMonthBalance}
+            onClose={() => setBilingualDigestTarget(null)}
+            onNotify={notify}
+          />
+        )}
+        {payslipSetupOpen && (
+          <PayslipCustomizationModal
+            settings={settings}
+            samplePayroll={sampleRec}
+            sampleEmployee={sampleEmp}
+            canSave={canCustomizePayslip}
+            onSave={async (updated) => {
+              await saveSettings(updated);
+            }}
+            onClose={() => setPayslipSetupOpen(false)}
+            onNotify={notify}
+          />
+        )}
+        {netCalcOpen && (
+          <NetSalaryCalculatorModal
+            employees={employees}
+            settings={settings}
+            advances={advances}
+            initialEmployee={screen === 'detail' && detailContext ? detailContext.employee : null}
+            initialPayroll={
+              screen === 'detail' && detailContext
+                ? detailContext.record || detailContext.displayRecord
+                : null
+            }
+            onClose={() => setNetCalcOpen(false)}
+            onNotify={notify}
+          />
+        )}
+      </>
+    );
+  };
+
+  // ============================================================================
   // SCREEN 3: SEPARATE PAYROLL TOOLS & RECALCULATION SCREEN
   // ============================================================================
   if (screen === 'tools') {
     const draftCount = payrolls.filter((p) => isPayrollEditableStatus(p.status)).length;
     return (
       <div className="max-w-4xl mx-auto space-y-5">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => setScreen('overview')}
@@ -1017,14 +1171,47 @@ export const PayrollView: React.FC = () => {
             <ArrowLeft className="w-5 h-5" />
             <span>Calculate &amp; Recalculate Payroll</span>
           </button>
-          <button
-            type="button"
-            onClick={() => navigateTo('settings')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700"
-          >
-            <Settings className="w-3.5 h-3.5" />
-            Settings
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setNetCalcOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+            >
+              <Calculator className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>Net Calculator</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setScreen('templates')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <Layers className="w-3.5 h-3.5 text-[#0052CC] dark:text-sky-400" />
+              <span>Templates</span>
+              {savedTemplatesCount > 0 && (
+                <span className="text-[11px] font-extrabold text-[#0052CC] dark:text-sky-400 tabular-nums">
+                  ({savedTemplatesCount})
+                </span>
+              )}
+            </button>
+            {canCustomizePayslip && (
+              <button
+                type="button"
+                onClick={() => setPayslipSetupOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EBF5FF] dark:bg-blue-950/60 border border-[#BFD8FA] dark:border-blue-800 text-[#0052CC] dark:text-sky-300 text-xs font-bold hover:bg-blue-100/70"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Customize Payslip</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => navigateTo('settings')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              Settings
+            </button>
+          </div>
         </div>
 
         {/* Batch Tools */}
@@ -1157,6 +1344,7 @@ export const PayrollView: React.FC = () => {
             })}
           </div>
         </div>
+        {renderSharedModals()}
       </div>
     );
   }
@@ -1288,6 +1476,30 @@ export const PayrollView: React.FC = () => {
                       <CalendarClock className="w-4 h-4 text-blue-600" />
                       Switch Salary Cycle
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDetailMenuOpen(false);
+                        setNetCalcOpen(true);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <Calculator className="w-4 h-4 text-emerald-600" />
+                      Net Salary Calculator
+                    </button>
+                    {canCustomizePayslip && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailMenuOpen(false);
+                          setPayslipSetupOpen(true);
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                      >
+                        <SlidersHorizontal className="w-4 h-4 text-[#0062E6]" />
+                        Customize PDF Payslip
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -1783,6 +1995,96 @@ export const PayrollView: React.FC = () => {
             </button>
           </div>
         ) : null}
+
+        {/* PERFECT ATTENDANCE BONUS ELIGIBILITY STRIP */}
+        {(() => {
+          const empPunctuality = punctualitySummary.rows.find(
+            (r) => r.employee.id === employee.id
+          );
+          if (
+            !empPunctuality ||
+            !empPunctuality.isPerfectAttendanceEligible ||
+            empPunctuality.perfectBonusAmount <= 0
+          ) {
+            return null;
+          }
+          const bonusAlreadyApplied =
+            displayRecord.bonus >= empPunctuality.perfectBonusAmount;
+          const canApplyNow =
+            canManage && (!record || isPayrollEditableStatus(record.status));
+
+          return (
+            <div className="rounded-2xl bg-[#FFFBEB] dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-800/70 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                <Award className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                <div className="min-w-0">
+                  <div className="font-display font-extrabold text-amber-950 dark:text-amber-100 flex items-center gap-1.5 flex-wrap">
+                    <span>Perfect Attendance Bonus Eligible</span>
+                    <span className="inline-flex items-center gap-0.5 text-[11px] font-bold text-amber-700 dark:text-amber-300 tabular-nums">
+                      <Flame className="w-3.5 h-3.5 text-amber-500" />
+                      {empPunctuality.currentOnTimeStreak}d streak · 0 late · 0 absent
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-amber-900/80 dark:text-amber-200/80 mt-0.5">
+                    {punctualitySummary.monthLabel} punctuality score:{' '}
+                    <strong className="tabular-nums">
+                      {empPunctuality.punctualityScorePct}%
+                    </strong>{' '}
+                    · Configured bonus:{' '}
+                    <strong className="tabular-nums">
+                      {formatINR(empPunctuality.perfectBonusAmount)}
+                    </strong>
+                  </p>
+                </div>
+              </div>
+
+              {bonusAlreadyApplied ? (
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold shrink-0 tabular-nums">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Bonus Applied ({formatINR(displayRecord.bonus)})</span>
+                </div>
+              ) : canApplyNow ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    let targetRecord = record;
+                    if (!targetRecord && activeCycle) {
+                      targetRecord = await handleGenerateForEmployeeCycle(
+                        employee,
+                        activeCycle
+                      );
+                    }
+                    if (!targetRecord) return;
+                    const noteSuffix = 'Perfect Attendance Bonus';
+                    const nextNotes = targetRecord.notes
+                      ? targetRecord.notes.includes(noteSuffix)
+                        ? targetRecord.notes
+                        : `${targetRecord.notes} · ${noteSuffix}`
+                      : noteSuffix;
+                    const updated = applyPayrollManualAdjustments(targetRecord, {
+                      allowances: targetRecord.allowances,
+                      bonus: empPunctuality.perfectBonusAmount,
+                      advanceRecovery: targetRecord.advanceRecovery,
+                      otherDeductions: targetRecord.otherDeductions,
+                      notes: nextNotes,
+                    });
+                    await savePayroll(updated, false);
+                    setSelectedPayrollId(updated.id);
+                    notify(
+                      `Applied ${formatINR(empPunctuality.perfectBonusAmount)} Perfect Attendance Bonus to ${employee.fullName}.`
+                    );
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold shadow-2xs shrink-0 transition"
+                >
+                  <Gift className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Apply {formatINR(empPunctuality.perfectBonusAmount)} Bonus
+                  </span>
+                </button>
+              ) : null}
+            </div>
+          );
+        })()}
 
         {/* ATTENDANCE SUMMARY CARD */}
         <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-[0_4px_16px_rgba(15,23,42,0.05)] space-y-3">
@@ -2634,18 +2936,18 @@ export const PayrollView: React.FC = () => {
           )}
         </div>
 
-        {/* BOTTOM ACTION BUTTONS: View Calculation | Payslip | Generate / Approve / Receipt */}
-        <div className="grid grid-cols-12 gap-2.5 pt-1">
+        {/* BOTTOM ACTION BUTTONS: View Calculation | Payslip | EN/हिंदी | Generate / Approve / Pay */}
+        <div className="grid grid-cols-12 gap-2 pt-1">
           <button
             type="button"
             onClick={() => {
               setEditingAllowances(false);
               setShowCalcModal(true);
             }}
-            className="col-span-5 sm:col-span-4 inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 shadow-2xs"
+            className="col-span-6 sm:col-span-3 inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 shadow-2xs"
           >
             <Eye className="w-4 h-4 text-[#1A85FF] shrink-0" />
-            <span className="truncate">View Calculation</span>
+            <span className="truncate">Calculation</span>
           </button>
 
           <button
@@ -2657,13 +2959,32 @@ export const PayrollView: React.FC = () => {
               }
               generatePayslipPDF(targetRecord || displayRecord, employee, settings);
             }}
-            className="col-span-3 sm:col-span-3 inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 shadow-2xs"
+            className="col-span-6 sm:col-span-2 inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800 shadow-2xs"
           >
             <Download className="w-4 h-4 text-[#1A85FF] shrink-0" />
-            <span>Payslip</span>
+            <span>PDF</span>
           </button>
 
-          <div className="col-span-4 sm:col-span-5">
+          <button
+            type="button"
+            onClick={async () => {
+              let targetRecord = record;
+              if (targetRecord && isDirty) {
+                targetRecord = (await handleSaveDetailDeductions()) || targetRecord;
+              }
+              setBilingualDigestTarget({
+                payroll: targetRecord || displayRecord,
+                employee,
+                previousMonthBalance: previousBalance.totalBalance,
+              });
+            }}
+            className="col-span-6 sm:col-span-3 inline-flex items-center justify-center gap-1.5 px-3 py-3 rounded-2xl bg-[#EBF5FF] dark:bg-blue-950/50 border border-[#BFD8FA] dark:border-blue-800 text-[#0052CC] dark:text-sky-300 text-xs font-bold hover:bg-blue-100/70 dark:hover:bg-blue-950/70 shadow-2xs"
+          >
+            <Languages className="w-4 h-4 shrink-0" />
+            <span className="truncate">EN / हिंदी</span>
+          </button>
+
+          <div className="col-span-6 sm:col-span-4">
             {!record ? (
               canManage && activeCycle ? (
                 <button
@@ -3044,6 +3365,7 @@ export const PayrollView: React.FC = () => {
             onClose={() => setPaymentModalRecord(null)}
           />
         )}
+        {renderSharedModals()}
       </div>
     );
   }
@@ -3066,8 +3388,8 @@ export const PayrollView: React.FC = () => {
 
   return (
     <div className="max-w-4xl mx-auto space-y-5 pb-4">
-      {/* 1. Payroll Title Row + Payment History Button */}
-      <div className="flex items-center justify-between gap-3">
+      {/* 1. Payroll Title Row + Action Buttons */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#FFF3C4] to-[#FFE082] dark:from-amber-950/80 dark:to-amber-900/50 border border-amber-200/80 dark:border-amber-800 flex items-center justify-center shadow-xs shrink-0">
             <Wallet className="w-6 h-6 text-[#D97706] dark:text-amber-300" />
@@ -3082,7 +3404,7 @@ export const PayrollView: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           {isSuperAdmin && (payrolls.length > 0 || salaryPayments.length > 0) && (
             <button
               type="button"
@@ -3096,6 +3418,42 @@ export const PayrollView: React.FC = () => {
               <Trash2 className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Clear All</span>
               <span className="sm:hidden">Clear</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setNetCalcOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold shadow-2xs hover:bg-slate-50 dark:hover:bg-slate-800 transition whitespace-nowrap"
+            title="Simulate net take-home pay with different tax, PF, ESIC, and deduction scenarios"
+          >
+            <Calculator className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span className="hidden sm:inline">Net Calculator</span>
+            <span className="sm:hidden">Calc</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setScreen('templates')}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold shadow-2xs hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+            title="Manage reusable salary structure templates (Full-time Monthly, Contractor, etc.)"
+          >
+            <Layers className="w-3.5 h-3.5 text-[#0052CC] dark:text-sky-400" />
+            <span>Templates</span>
+            {savedTemplatesCount > 0 && (
+              <span className="text-[11px] font-extrabold text-[#0052CC] dark:text-sky-400 tabular-nums">
+                {savedTemplatesCount}
+              </span>
+            )}
+          </button>
+          {canCustomizePayslip && (
+            <button
+              type="button"
+              onClick={() => setPayslipSetupOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-[#EBF5FF] dark:bg-blue-950/60 border border-[#BFD8FA] dark:border-blue-800 text-[#0052CC] dark:text-sky-300 text-xs font-bold shadow-2xs hover:bg-blue-100/70 dark:hover:bg-blue-950 transition"
+              title="Customize logo, address & bank details on generated PDF payslips"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Payslip Setup</span>
+              <span className="sm:hidden">PDF</span>
             </button>
           )}
           {canManage && (
@@ -3603,6 +3961,7 @@ export const PayrollView: React.FC = () => {
           </div>,
           document.body
         )}
+      {renderSharedModals()}
     </div>
   );
 };

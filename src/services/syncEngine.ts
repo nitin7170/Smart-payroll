@@ -926,6 +926,8 @@ export async function scanRecoverableAuditEntries(
       (log.action === 'CREATE_ADVANCE' || log.action === 'UPDATE_ADVANCE')
     ) {
       latestAdvanceLog.set(log.entityId, log);
+    } else if (log.entityType === 'advances' && log.action === 'DELETE_ADVANCE') {
+      latestAdvanceLog.delete(log.entityId);
     } else if (log.entityType === 'attendance' && log.action === 'MARK_ATTENDANCE') {
       latestAttendanceLog.set(log.entityId, log);
     }

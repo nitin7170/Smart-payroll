@@ -522,6 +522,7 @@ export const AttendanceView: React.FC = () => {
       locationSuspicious?: boolean;
       suspiciousReason?: string;
       qrTokenUsed?: string;
+      selfieUrl?: string;
     }
   ) => {
     if (!activeEmployee) return;
@@ -573,6 +574,9 @@ export const AttendanceView: React.FC = () => {
         locationSuspicious: extras?.locationSuspicious || false,
         suspiciousReason: extras?.suspiciousReason || '',
         qrTokenUsed: extras?.qrTokenUsed || '',
+        ...(extras?.selfieUrl
+          ? { checkInSelfieUrl: extras.selfieUrl.slice(0, 120000) }
+          : {}),
         notes: extras?.locationSuspicious ? extras.suspiciousReason || 'Flagged GPS' : '',
         markedBy: currentUserProfile?.displayName || activeEmployee.fullName,
         adminEmails: getAdminEmailsList(),
@@ -614,6 +618,9 @@ export const AttendanceView: React.FC = () => {
         checkOutLng: extras?.lng ?? existing.checkOutLng,
         locationSuspicious: existing.locationSuspicious || Boolean(extras?.locationSuspicious),
         suspiciousReason: existing.suspiciousReason || extras?.suspiciousReason || '',
+        ...(extras?.selfieUrl
+          ? { checkOutSelfieUrl: extras.selfieUrl.slice(0, 120000) }
+          : {}),
         clientUpdatedAt: Date.now(),
       };
       await saveAttendance(updated);
@@ -667,7 +674,7 @@ export const AttendanceView: React.FC = () => {
     );
   };
 
-  const handleGpsPunch = (action: 'checkin' | 'checkout') => {
+  const handleGpsPunch = (action: 'checkin' | 'checkout', selfieUrl?: string) => {
     if (!activeEmployee) return;
     if (settings.workplaceLocations.length === 0) {
       const msg = 'No approved workplace locations configured. Configure GPS sites in Settings first.';
@@ -739,6 +746,7 @@ export const AttendanceView: React.FC = () => {
           distanceMeters: geo.distanceMeters,
           locationSuspicious: false,
           suspiciousReason: '',
+          selfieUrl,
         });
       },
       (err) => {

@@ -16,12 +16,14 @@ import {
   Filter,
   HandCoins,
   IndianRupee,
+  Languages,
   ListFilter,
   Plus,
   RefreshCw,
   Search,
   Share2,
   Tag,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
@@ -39,6 +41,11 @@ import {
   generateAdvanceReceiptPDF,
   shareAdvanceReceipt,
 } from '../utils/exports';
+import {
+  buildBilingualAdvanceText,
+  shareTextToWhatsAppOrDevice,
+  type DigestLanguage,
+} from '../utils/bilingualDigest';
 import { UpiPayPanel } from './payroll/UpiPayPanel';
 
 const ADVANCE_REASON_PRESETS = ['Salary Advance', 'Mobile Recharge', 'Food'] as const;
@@ -118,12 +125,15 @@ export const AdvancesView: React.FC = () => {
     currentUserProfile,
     can,
     saveAdvance,
+    deleteAdvance,
     getAdminEmailsList,
     notify,
   } = useApp();
 
   const canManage = can('manage_advances');
+  const canDelete = can('delete_records');
   const todayISO = getTodayISO();
+  const [receiptShareLang, setReceiptShareLang] = useState<DigestLanguage>('hi');
 
   const activeEmployees = useMemo(
     () => employees.filter((e) => e.status === 'active'),
@@ -157,6 +167,8 @@ export const AdvancesView: React.FC = () => {
   const [editReasonOption, setEditReasonOption] = useState<AdvanceReasonOption>('Salary Advance');
   const [editCustomReason, setEditCustomReason] = useState('');
   const [receiptModalAdvance, setReceiptModalAdvance] = useState<SalaryAdvance | null>(null);
+  const [deletingAdvance, setDeletingAdvance] = useState<SalaryAdvance | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Dynamic period & department options
   const availablePeriods = useMemo(() => {
@@ -284,8 +296,43 @@ export const AdvancesView: React.FC = () => {
     notify(`Advance receipt PDF downloaded for ${emp?.fullName || adv.employeeName}.`, 'success');
   };
 
-  const handleShareAdvance = async (adv: SalaryAdvance) => {
+  const handleShareAdvance = async (adv: SalaryAdvance, lang?: DigestLanguage) => {
     const emp = empMap.get(adv.employeeId);
+    if (lang) {
+      const text = buildBilingualAdvanceText({
+        advance: adv,
+        employee: emp,
+        settings,
+        lang,
+      });
+      const res = await shareTextToWhatsAppOrDevice({
+        title:
+          lang === 'hi'
+            ? `वेतन एडवांस रसीद — ${emp?.fullName || adv.employeeName}`
+            : `Salary Advance Receipt — ${emp?.fullName || adv.employeeName}`,
+        text,
+        mobile: emp?.mobile,
+      });
+      if (res === 'shared') {
+        notify(lang === 'hi' ? 'Hindi advance receipt shared.' : 'Advance receipt shared.', 'success');
+      } else if (res === 'whatsapp') {
+        notify(
+          lang === 'hi'
+            ? 'Opening WhatsApp with Hindi advance receipt.'
+            : 'Opening WhatsApp with English advance receipt.',
+          'info'
+        );
+      } else {
+        notify(
+          lang === 'hi'
+            ? 'Hindi advance receipt copied to clipboard.'
+            : 'Advance receipt copied to clipboard.',
+          'info'
+        );
+      }
+      return;
+    }
+
     const result = await shareAdvanceReceipt({
       advance: adv,
       employee: emp,
@@ -461,6 +508,20 @@ export const AdvancesView: React.FC = () => {
       setEditCustomReason(trimmed);
     }
     setEditingAdvance({ ...adv });
+  };
+
+  const handleConfirmDeleteAdvance = async () => {
+    if (!deletingAdvance || isDeleting) return;
+    setIsDeleting(true);
+    try {
+      const targetId = deletingAdvance.id;
+      await deleteAdvance(targetId);
+      if (expandedId === targetId) setExpandedId(null);
+      if (editingAdvance?.id === targetId) setEditingAdvance(null);
+      setDeletingAdvance(null);
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   return (
@@ -864,7 +925,7 @@ export const AdvancesView: React.FC = () => {
 
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         {/* Download PDF & Share Receipt Actions (always available) */}
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={() => handleDownloadAdvancePDF(adv)}
@@ -879,37 +940,59 @@ export const AdvancesView: React.FC = () => {
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white hover:opacity-95 font-bold shadow-2xs"
                           >
                             <Share2 className="w-3.5 h-3.5" />
-                            <span>Share</span>
+                            <span>Share (EN)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleShareAdvance(adv, 'hi')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E2FDE9] dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 hover:opacity-95 font-bold shadow-2xs"
+                          >
+                            <Languages className="w-3.5 h-3.5" />
+                            <span>हिंदी WhatsApp</span>
                           </button>
                         </div>
 
-                        {/* Admin Management Actions (Active advances) */}
-                        {canManage && adv.status === 'active' && (
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => openEditAdvance(adv)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 text-[#0F1F3D] dark:text-white hover:bg-blue-50/50 font-bold"
-                            >
-                              <Edit3 className="w-3.5 h-3.5 text-[#1A85FF]" />
-                              <span>Edit</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRepayModal(adv);
-                                setRepayAmount(
-                                  Math.min(
-                                    adv.monthlyRecoveryAmount || adv.outstandingBalance,
-                                    adv.outstandingBalance
-                                  )
-                                );
-                              }}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#16A34A] text-white hover:bg-[#15803D] font-bold shadow-2xs"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Record Recovery</span>
-                            </button>
+                        {/* Admin Management Actions (Active edit/recovery + Delete for all statuses) */}
+                        {((canManage && adv.status === 'active') || canDelete) && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {canManage && adv.status === 'active' && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditAdvance(adv)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 text-[#0F1F3D] dark:text-white hover:bg-blue-50/50 font-bold"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5 text-[#1A85FF]" />
+                                  <span>Edit</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRepayModal(adv);
+                                    setRepayAmount(
+                                      Math.min(
+                                        adv.monthlyRecoveryAmount || adv.outstandingBalance,
+                                        adv.outstandingBalance
+                                      )
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#16A34A] text-white hover:bg-[#15803D] font-bold shadow-2xs"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Record Recovery</span>
+                                </button>
+                              </>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => setDeletingAdvance(adv)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/70 text-[#BE123C] dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/80 font-bold transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete</span>
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1403,10 +1486,117 @@ export const AdvancesView: React.FC = () => {
                   Save Changes
                 </button>
               </div>
+              {canDelete && (
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = editingAdvance;
+                      setEditingAdvance(null);
+                      setDeletingAdvance(target);
+                    }}
+                    className="w-full min-h-[40px] px-4 py-2 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 text-[#BE123C] dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/70 font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete This Advance Entry</span>
+                  </button>
+                </div>
+              )}
             </form>
           </div>
         </div>
       )}
+
+      {/* Delete Advance Confirmation Modal */}
+      {deletingAdvance && (() => {
+        const delEmp = empMap.get(deletingAdvance.employeeId);
+        return (
+          <div className="fixed inset-0 z-[70] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 rounded-3xl w-full max-w-sm overflow-hidden shadow-2xl">
+              <div className="bg-gradient-to-r from-[#E11D48] to-[#BE123C] px-5 py-4 flex items-center justify-between gap-2 text-white">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
+                    <Trash2 className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-display font-extrabold text-base leading-tight truncate">
+                      Delete Advance Entry
+                    </h3>
+                    <p className="text-[11px] text-rose-100 truncate mt-0.5">
+                      This action cannot be undone
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => setDeletingAdvance(null)}
+                  aria-label="Close delete confirmation"
+                  className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center shrink-0 disabled:opacity-50"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 text-xs">
+                <div className="rounded-2xl bg-[#FFF5F7] dark:bg-rose-950/35 border border-rose-200/80 dark:border-rose-900/60 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">Employee</span>
+                    <span className="font-bold text-[#0F1F3D] dark:text-white text-right truncate">
+                      {delEmp?.fullName || deletingAdvance.employeeName}
+                      {delEmp?.employeeCode ? ` (${delEmp.employeeCode})` : ''}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-rose-200/50 dark:border-rose-900/50">
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">Date</span>
+                    <span className="font-semibold text-[#0F1F3D] dark:text-slate-200 tabular-nums">
+                      {formatReadableDate(deletingAdvance.advanceDate)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-rose-200/50 dark:border-rose-900/50">
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">Amount</span>
+                    <span className="font-display font-extrabold text-sm text-[#BE123C] dark:text-rose-300 tabular-nums">
+                      {formatINR(deletingAdvance.amount)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-rose-200/50 dark:border-rose-900/50">
+                    <span className="text-slate-500 dark:text-slate-400 font-medium">Reason</span>
+                    <span className="font-semibold text-[#0F1F3D] dark:text-slate-200 truncate max-w-[60%]">
+                      {deletingAdvance.reason || 'Salary Advance'}
+                    </span>
+                  </div>
+                </div>
+
+                <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                  {deletingAdvance.recoveredAmount > 0
+                    ? `Note: ${formatINR(deletingAdvance.recoveredAmount)} has already been marked recovered on this entry. Deleting it removes the record permanently from this device and cloud storage, and recalculates any draft payrolls.`
+                    : 'Deleting this entry permanently removes it from this device and cloud storage, and recalculates any draft payroll deductions for this employee.'}
+                </p>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={isDeleting}
+                    onClick={() => setDeletingAdvance(null)}
+                    className="min-h-[42px] px-4 py-2 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDeleting}
+                    onClick={() => void handleConfirmDeleteAdvance()}
+                    className="min-h-[42px] px-4 py-2 rounded-2xl bg-gradient-to-r from-[#E11D48] to-[#BE123C] text-white font-extrabold shadow-md hover:opacity-95 disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>{isDeleting ? 'Deleting...' : 'Delete Entry'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Post-Payment Advance Receipt Modal (Immediate Download & Share) */}
       {receiptModalAdvance && (() => {
@@ -1479,6 +1669,38 @@ export const AdvancesView: React.FC = () => {
                   </div>
                 </div>
 
+                {/* WhatsApp Language Selector (EN / हिंदी) */}
+                <div className="flex items-center justify-between gap-2 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 px-3 py-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    <Languages className="w-3.5 h-3.5 text-[#1A85FF]" />
+                    <span>WhatsApp Language</span>
+                  </div>
+                  <div className="inline-flex rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-0.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setReceiptShareLang('en')}
+                      className={`px-2.5 py-1 rounded-lg transition ${
+                        receiptShareLang === 'en'
+                          ? 'bg-[#1A85FF] text-white'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      English
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReceiptShareLang('hi')}
+                      className={`px-2.5 py-1 rounded-lg transition ${
+                        receiptShareLang === 'hi'
+                          ? 'bg-[#16A34A] text-white'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      हिंदी
+                    </button>
+                  </div>
+                </div>
+
                 {/* Download & Share Action Buttons */}
                 <div className="grid grid-cols-2 gap-2.5">
                   <button
@@ -1491,11 +1713,11 @@ export const AdvancesView: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleShareAdvance(receiptModalAdvance)}
+                    onClick={() => void handleShareAdvance(receiptModalAdvance, receiptShareLang)}
                     className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-[#16A34A] to-[#059669] hover:from-[#15803D] hover:to-[#047857] text-white text-xs font-extrabold shadow-md shadow-emerald-600/20 active:scale-[0.98] transition"
                   >
                     <Share2 className="w-4 h-4 shrink-0" />
-                    <span>Share Receipt</span>
+                    <span>{receiptShareLang === 'hi' ? 'Share (हिंदी)' : 'Share (EN)'}</span>
                   </button>
                 </div>
 

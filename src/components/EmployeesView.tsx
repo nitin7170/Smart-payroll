@@ -26,6 +26,7 @@ import {
   Filter,
   HandCoins,
   IndianRupee,
+  Languages,
   Layers,
   LayoutGrid,
   List,
@@ -51,9 +52,10 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import type { Employee, EmployeeStatus, PayrollRecord } from '../types/models';
+import type { Employee, EmployeeStatus, PayrollRecord, SalaryTemplate } from '../types/models';
 import {
   computeShiftDurationHours,
+  diffDaysISO,
   formatDateDDMMYYYY,
   formatINR,
   formatShortDate,
@@ -82,6 +84,7 @@ import {
 } from '../utils/exports';
 import { IndividualAttendanceModal } from './attendance/IndividualAttendanceModal';
 import { SalaryPaymentModal } from './payroll/SalaryPaymentModal';
+import { BilingualDigestModal } from './payroll/BilingualDigestModal';
 
 const EMPTY_FORM = (nextCode: string): Omit<Employee, 'adminEmails' | 'clientUpdatedAt'> => ({
   id: nextCode,
@@ -106,11 +109,13 @@ const EMPTY_FORM = (nextCode: string): Omit<Employee, 'adminEmails' | 'clientUpd
   bankAccountNumber: '',
   bankIfsc: '',
   upiId: '',
+  preferredPayoutMode: '',
   aadhaarNumber: '',
   aadhaarDocUrl: '',
   panNumber: '',
   panDocUrl: '',
   drivingLicenseNumber: '',
+  drivingLicenseExpiry: '',
   drivingLicenseDocUrl: '',
   emergencyContactName: '',
   emergencyContactPhone: '',
@@ -379,6 +384,11 @@ export const EmployeesView: React.FC = () => {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [markAttendanceOpen, setMarkAttendanceOpen] = useState(false);
   const [paymentModalPayroll, setPaymentModalPayroll] = useState<PayrollRecord | null>(null);
+  const [bilingualDigestRecord, setBilingualDigestRecord] = useState<{
+    payroll: PayrollRecord;
+    employee: Employee;
+    previousMonthBalance: number;
+  } | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
   // Reset selected pay period to current whenever switching to another employee
@@ -400,17 +410,49 @@ export const EmployeesView: React.FC = () => {
   const [shiftEditEnd, setShiftEditEnd] = useState('18:30');
   const [shiftEditHours, setShiftEditHours] = useState(9);
   const [shiftEditWeeklyOff, setShiftEditWeeklyOff] = useState('Sunday');
+  const [appliedTemplateId, setAppliedTemplateId] = useState<string | null>(null);
 
   const canEdit = can('manage_employees');
   const canDelete = can('delete_records');
   const canManagePayroll = can('manage_payroll');
+  const salaryTemplates = useMemo(
+    () => settings.salaryTemplates || [],
+    [settings.salaryTemplates]
+  );
 
   const selectedProfile = useMemo(
     () => (selectedProfileId ? employees.find((e) => e.id === selectedProfileId) || null : null),
     [employees, selectedProfileId]
   );
 
-  // Deep-link support from Dashboard "Add Employee" quick action and Global Search
+  useEffect(() => {
+    if (!modalOpen) {
+      setAppliedTemplateId(null);
+    }
+  }, [modalOpen]);
+
+  const applyTemplateToForm = (tpl: SalaryTemplate) => {
+    const start = tpl.shiftStartTime || settings.workStartTime || '09:30';
+    const end = tpl.shiftEndTime || settings.workEndTime || '18:30';
+    const hours = tpl.workingHours || computeShiftDurationHours(start, end) || 9;
+    setForm((prev) => ({
+      ...prev,
+      monthlySalary: tpl.monthlySalary,
+      dailyWage: tpl.dailyWage,
+      workingHours: hours,
+      shiftStartTime: start,
+      shiftEndTime: end,
+      weeklyOff: tpl.weeklyOff || prev.weeklyOff || 'Sunday',
+      overtimeRatePerHour: tpl.overtimeRatePerHour,
+      preferredPayoutMode: tpl.preferredPayoutMode || prev.preferredPayoutMode || '',
+      department: tpl.department || prev.department,
+      designation: tpl.designation || prev.designation,
+    }));
+    setAppliedTemplateId(tpl.id);
+    notify(`Applied "${tpl.name}" salary structure template.`, 'info');
+  };
+
+  // Deep-link support from Dashboard "Add Employee", Payroll Templates, and Global Search
   useEffect(() => {
     if (!navigationIntent) return;
     if (navigationIntent.employeeSearch) {
@@ -423,19 +465,48 @@ export const EmployeesView: React.FC = () => {
       const defaultStart = settings.workStartTime || '09:30';
       const defaultEnd = settings.workEndTime || '18:30';
       const defaultHours = computeShiftDurationHours(defaultStart, defaultEnd) || 9;
-      setForm({
-        ...EMPTY_FORM(nextCode),
-        shiftStartTime: defaultStart,
-        shiftEndTime: defaultEnd,
-        workingHours: defaultHours,
-      });
+      const matchedTemplate = navigationIntent.salaryTemplateId
+        ? (settings.salaryTemplates || []).find((t) => t.id === navigationIntent.salaryTemplateId)
+        : undefined;
+
+      if (matchedTemplate) {
+        const start = matchedTemplate.shiftStartTime || defaultStart;
+        const end = matchedTemplate.shiftEndTime || defaultEnd;
+        const hours = matchedTemplate.workingHours || computeShiftDurationHours(start, end) || defaultHours;
+        setForm({
+          ...EMPTY_FORM(nextCode),
+          department: matchedTemplate.department || 'Operations',
+          designation: matchedTemplate.designation || '',
+          monthlySalary: matchedTemplate.monthlySalary,
+          dailyWage: matchedTemplate.dailyWage,
+          workingHours: hours,
+          shiftStartTime: start,
+          shiftEndTime: end,
+          weeklyOff: matchedTemplate.weeklyOff || 'Sunday',
+          overtimeRatePerHour: matchedTemplate.overtimeRatePerHour,
+          preferredPayoutMode: matchedTemplate.preferredPayoutMode || '',
+        });
+        setAppliedTemplateId(matchedTemplate.id);
+        notify(
+          `Pre-filled new employee with "${matchedTemplate.name}" template.`,
+          'info'
+        );
+      } else {
+        setForm({
+          ...EMPTY_FORM(nextCode),
+          shiftStartTime: defaultStart,
+          shiftEndTime: defaultEnd,
+          workingHours: defaultHours,
+        });
+        setAppliedTemplateId(null);
+      }
       setRegTab('personal');
       setModalOpen(true);
     }
     if (navigationIntent.openAddEmployee || navigationIntent.employeeSearch) {
       clearNavigationIntent();
     }
-  }, [navigationIntent, canEdit, employees, settings, clearNavigationIntent]);
+  }, [navigationIntent, canEdit, employees, settings, clearNavigationIntent, notify]);
 
   // Live KPI metrics from Firestore/Dexie records
   const stats = useMemo(() => {
@@ -757,11 +828,13 @@ export const EmployeesView: React.FC = () => {
       bankAccountNumber: emp.bankAccountNumber,
       bankIfsc: emp.bankIfsc,
       upiId: emp.upiId || '',
+      preferredPayoutMode: emp.preferredPayoutMode || '',
       aadhaarNumber: emp.aadhaarNumber || '',
       aadhaarDocUrl: emp.aadhaarDocUrl || '',
       panNumber: emp.panNumber || '',
       panDocUrl: emp.panDocUrl || '',
       drivingLicenseNumber: emp.drivingLicenseNumber || '',
+      drivingLicenseExpiry: emp.drivingLicenseExpiry || '',
       drivingLicenseDocUrl: emp.drivingLicenseDocUrl || '',
       emergencyContactName: emp.emergencyContactName,
       emergencyContactPhone: emp.emergencyContactPhone,
@@ -955,11 +1028,13 @@ export const EmployeesView: React.FC = () => {
       email: form.email.trim().toLowerCase(),
       mobile: form.mobile.trim(),
       upiId: (form.upiId || '').trim().toLowerCase().replace(/\s+/g, '').slice(0, 100),
+      preferredPayoutMode: form.preferredPayoutMode || '',
       aadhaarNumber: formatAadhaarInput(form.aadhaarNumber || '').slice(0, 20),
       aadhaarDocUrl: (form.aadhaarDocUrl || '').slice(0, 200000),
       panNumber: (form.panNumber || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20),
       panDocUrl: (form.panDocUrl || '').slice(0, 200000),
       drivingLicenseNumber: (form.drivingLicenseNumber || '').trim().toUpperCase().slice(0, 30),
+      drivingLicenseExpiry: (form.drivingLicenseExpiry || '').trim().slice(0, 15),
       drivingLicenseDocUrl: (form.drivingLicenseDocUrl || '').slice(0, 200000),
       monthlySalary: Math.max(0, Number(form.monthlySalary) || 0),
       dailyWage: Math.max(0, Number(form.dailyWage) || 0),
@@ -1422,6 +1497,17 @@ export const EmployeesView: React.FC = () => {
           onClose={() => setPaymentModalPayroll(null)}
         />
       )}
+      {bilingualDigestRecord && (
+        <BilingualDigestModal
+          payroll={bilingualDigestRecord.payroll}
+          employee={bilingualDigestRecord.employee}
+          settings={settings}
+          advances={advances}
+          previousMonthBalance={bilingualDigestRecord.previousMonthBalance}
+          onClose={() => setBilingualDigestRecord(null)}
+          onNotify={notify}
+        />
+      )}
     </>
   );
 
@@ -1581,15 +1667,27 @@ export const EmployeesView: React.FC = () => {
                 {form.designation.trim() || 'Add designation'} · {form.department}
                 {form.mobile.trim() ? ` · ${form.mobile.trim()}` : ''}
               </p>
+              {appliedTemplateId && (() => {
+                const activeTpl = salaryTemplates.find((t) => t.id === appliedTemplateId);
+                return activeTpl ? (
+                  <p className="text-[11px] font-bold text-[#FFD633] truncate mt-0.5">
+                    Template applied: {activeTpl.name}
+                  </p>
+                ) : null;
+              })()}
             </div>
           </div>
 
           {/* Frosted Live Summary Strip */}
           <div className="relative grid grid-cols-3 divide-x divide-white/20 bg-white/12 backdrop-blur-xs border border-white/15 rounded-2xl mt-4 py-2.5 px-1 text-center">
             <div className="px-1.5">
-              <div className="text-[10px] font-medium text-blue-100/90">Monthly Pay</div>
+              <div className="text-[10px] font-medium text-blue-100/90">
+                {form.monthlySalary > 0 || !form.dailyWage ? 'Monthly Pay' : 'Daily Wage'}
+              </div>
               <div className="font-mono font-extrabold text-xs sm:text-sm text-white tabular-nums mt-0.5 truncate">
-                {formatINR(form.monthlySalary || 0)}
+                {form.monthlySalary > 0 || !form.dailyWage
+                  ? formatINR(form.monthlySalary || 0)
+                  : `${formatINR(form.dailyWage)}/day`}
               </div>
             </div>
             <div className="px-1.5">
@@ -1782,6 +1880,82 @@ export const EmployeesView: React.FC = () => {
           {/* TAB 2: JOB, SHIFT & SALARY */}
           {regTab === 'job' && (
             <div className="space-y-4">
+              {/* Quick-Apply Salary Structure Template Bar */}
+              <div className="bg-white dark:bg-slate-900 border border-[#D4E3F8] dark:border-slate-800 rounded-[24px] overflow-hidden shadow-[0_4px_20px_rgba(15,23,42,0.04)]">
+                <div className="px-4 sm:px-5 py-3 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-[#F5F9FF] dark:bg-slate-900/70">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-8 h-8 rounded-xl bg-[#0052CC] text-white flex items-center justify-center shrink-0">
+                      <Layers className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="font-display font-extrabold text-sm text-[#0F1F3D] dark:text-white leading-tight">
+                        Salary Structure Templates
+                      </h3>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {salaryTemplates.length > 0
+                          ? 'One tap fills salary, shift, weekly off, OT rate & default role'
+                          : 'Save common pay structures in Payroll to speed up onboarding'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalOpen(false);
+                      navigateTo('payroll', { payrollViewTab: 'templates' });
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-[#0052CC] dark:text-sky-400 hover:underline shrink-0"
+                  >
+                    <span>{salaryTemplates.length > 0 ? 'Manage Templates' : 'Create Templates'}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {salaryTemplates.length > 0 && (
+                  <div className="p-3.5 sm:p-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {salaryTemplates.map((tpl) => {
+                      const isApplied = appliedTemplateId === tpl.id;
+                      const payLabel =
+                        tpl.monthlySalary > 0
+                          ? `${formatINR(tpl.monthlySalary)}/mo`
+                          : `${formatINR(tpl.dailyWage)}/day`;
+                      return (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() => applyTemplateToForm(tpl)}
+                          className={`text-left px-3.5 py-2.5 rounded-2xl border transition flex items-center justify-between gap-3 ${
+                            isApplied
+                              ? 'border-[#0052CC] bg-[#EBF5FF] dark:bg-blue-950/50 dark:border-sky-500 ring-2 ring-blue-500/15'
+                              : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 hover:border-[#BFD8FA] hover:bg-white dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-display font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white truncate">
+                                {tpl.name}
+                              </span>
+                              {isApplied && (
+                                <Check className="w-3.5 h-3.5 text-[#0052CC] dark:text-sky-400 shrink-0" />
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5 tabular-nums">
+                              {payLabel} · {tpl.workingHours}h · Off: {tpl.weeklyOff}
+                              {tpl.overtimeRatePerHour > 0
+                                ? ` · OT ${formatINR(tpl.overtimeRatePerHour)}/hr`
+                                : ''}
+                            </p>
+                          </div>
+                          <span className="text-[11px] font-bold text-[#0052CC] dark:text-sky-400 shrink-0">
+                            {isApplied ? 'Applied' : 'Apply'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {/* Role & Department Card */}
               <div className="bg-white dark:bg-slate-900 border border-[#D4EEE0] dark:border-slate-800 rounded-[24px] overflow-hidden shadow-[0_4px_20px_rgba(15,23,42,0.04)]">
                 <div className="bg-gradient-to-r from-[#E9FBF1] via-[#F2FEF7] to-[#EBF5FF] dark:from-emerald-950/45 dark:via-slate-900 dark:to-blue-950/25 px-4 sm:px-5 py-3.5 border-b border-[#D9F2E4] dark:border-slate-800 flex items-center gap-3">
@@ -2308,6 +2482,23 @@ export const EmployeesView: React.FC = () => {
                       className="w-full px-3 py-2.5 min-h-[44px] text-sm font-mono font-bold uppercase tracking-wide border border-[#A5E0D6] dark:border-slate-600 rounded-xl bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:border-teal-600 focus:ring-2 focus:ring-teal-500/20 outline-none"
                     />
 
+                    <div>
+                      <label className="block text-[11px] font-bold text-teal-900 dark:text-teal-200 mb-1">
+                        Licence Expiry Date (30-Day Renewal Radar)
+                      </label>
+                      <input
+                        type="date"
+                        value={form.drivingLicenseExpiry || ''}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            drivingLicenseExpiry: e.target.value.slice(0, 15),
+                          })
+                        }
+                        className="w-full px-3 py-2 min-h-[40px] text-xs font-mono font-bold border border-[#A5E0D6] dark:border-slate-600 rounded-xl bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:border-teal-600 focus:ring-2 focus:ring-teal-500/20 outline-none"
+                      />
+                    </div>
+
                     {form.drivingLicenseDocUrl ? (
                       <div className="space-y-2 mt-auto">
                         <button
@@ -2442,6 +2633,26 @@ export const EmployeesView: React.FC = () => {
                         </button>
                       ))}
                     </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+                      Preferred Salary Payout Mode
+                    </label>
+                    <select
+                      value={form.preferredPayoutMode || ''}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          preferredPayoutMode: e.target.value as '' | 'upi' | 'cash' | 'bank_transfer',
+                        })
+                      }
+                      className="w-full px-3.5 py-2.5 min-h-[46px] text-sm font-semibold border border-[#D4E3F8] dark:border-slate-700 rounded-2xl bg-[#F5F9FF] dark:bg-slate-800 text-slate-900 dark:text-white focus:bg-white focus:border-[#0062E6] outline-none transition"
+                    >
+                      <option value="">Auto (UPI if set, else Cash)</option>
+                      <option value="upi">UPI Transfer</option>
+                      <option value="cash">Cash (Include in Note Denomination Sheet)</option>
+                      <option value="bank_transfer">Bank Transfer (NEFT / IMPS)</option>
+                    </select>
                   </div>
                   <input
                     type="text"
@@ -3488,15 +3699,30 @@ export const EmployeesView: React.FC = () => {
               )}
             </div>
 
-            {/* Bottom 2 Action Buttons: Generate Payslip | Approve Payroll */}
-            <div className="grid grid-cols-2 gap-3 pt-1">
+            {/* Bottom Action Buttons: Payslip | EN/हिंदी Digest | Approve Payroll */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={() => generatePayslipPDF(summaryRecord, selectedProfile, settings)}
-                className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#0062E6] dark:text-sky-300 text-xs sm:text-sm font-bold hover:bg-blue-50/60 dark:hover:bg-slate-800 shadow-2xs"
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[#0062E6] dark:text-sky-300 text-xs sm:text-sm font-bold hover:bg-blue-50/60 dark:hover:bg-slate-800 shadow-2xs"
               >
                 <Download className="w-4 h-4 shrink-0" />
-                <span>Generate Payslip</span>
+                <span>Payslip PDF</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setBilingualDigestRecord({
+                    payroll: summaryRecord,
+                    employee: selectedProfile,
+                    previousMonthBalance: previousBalance.totalBalance,
+                  })
+                }
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-3 rounded-2xl bg-[#EBF5FF] dark:bg-blue-950/50 border border-[#BFD8FA] dark:border-blue-800 text-[#0052CC] dark:text-sky-300 text-xs sm:text-sm font-bold hover:bg-blue-100/70 dark:hover:bg-blue-950/70 shadow-2xs"
+              >
+                <Languages className="w-4 h-4 shrink-0" />
+                <span>EN / हिंदी Digest</span>
               </button>
 
               {canManagePayroll ? (
@@ -4026,15 +4252,31 @@ export const EmployeesView: React.FC = () => {
                           </div>
                         )}
 
-                        <div className="flex items-center justify-between gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => generatePayslipPDF(p, selectedProfile, settings)}
-                            className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            Download Payslip
-                          </button>
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => generatePayslipPDF(p, selectedProfile, settings)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              Download Payslip
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBilingualDigestRecord({
+                                  payroll: p,
+                                  employee: selectedProfile,
+                                  previousMonthBalance: 0,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                            >
+                              <Languages className="w-3.5 h-3.5" />
+                              EN / हिंदी
+                            </button>
+                          </div>
                           <button
                             type="button"
                             onClick={() =>
@@ -4241,6 +4483,24 @@ export const EmployeesView: React.FC = () => {
                           <span className="font-sans font-normal text-slate-400">Not added</span>
                         )}
                       </div>
+                      {docItem.label === 'Driving Licence' && selectedProfile.drivingLicenseExpiry && (() => {
+                        const daysLeft = diffDaysISO(todayISO, selectedProfile.drivingLicenseExpiry.slice(0, 10));
+                        const tone =
+                          daysLeft < 0
+                            ? 'text-rose-700 dark:text-rose-300'
+                            : daysLeft <= 30
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : 'text-emerald-700 dark:text-emerald-300';
+                        return (
+                          <div className={`text-[11px] font-bold tabular-nums ${tone}`}>
+                            {daysLeft < 0
+                              ? `Expired ${Math.abs(daysLeft)}d ago (${formatShortDate(selectedProfile.drivingLicenseExpiry)})`
+                              : daysLeft <= 30
+                              ? `Renew in ${daysLeft}d (${formatShortDate(selectedProfile.drivingLicenseExpiry)})`
+                              : `Valid till ${formatShortDate(selectedProfile.drivingLicenseExpiry)}`}
+                          </div>
+                        );
+                      })()}
                       {docItem.url ? (
                         <button
                           type="button"
@@ -4295,6 +4555,20 @@ export const EmployeesView: React.FC = () => {
                   <div className="text-[11px] font-semibold text-blue-700 dark:text-sky-300">UPI ID (Direct Pay)</div>
                   <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5 break-all">
                     {selectedProfile.upiId || 'Not set — tap Update Details'}
+                  </div>
+                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mt-1">
+                    Preferred Payout:{' '}
+                    <span className="text-slate-800 dark:text-slate-200 font-bold">
+                      {selectedProfile.preferredPayoutMode === 'cash'
+                        ? 'Cash'
+                        : selectedProfile.preferredPayoutMode === 'upi'
+                        ? 'UPI Transfer'
+                        : selectedProfile.preferredPayoutMode === 'bank_transfer'
+                        ? 'Bank Transfer'
+                        : selectedProfile.upiId?.trim()
+                        ? 'Auto (UPI)'
+                        : 'Auto (Cash)'}
+                    </span>
                   </div>
                 </div>
                 <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70">

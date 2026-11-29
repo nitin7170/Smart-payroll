@@ -2,19 +2,24 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Crosshair,
+  ExternalLink,
+  Eye,
   Loader2,
   MapPin,
   Navigation,
   Radar,
+  RefreshCw,
   Settings,
   ShieldAlert,
   ShieldCheck,
   User,
   Warehouse,
+  X,
 } from 'lucide-react';
 import type { AttendanceRecord, BusinessSettings, Employee } from '../../types/models';
 import {
@@ -61,7 +66,7 @@ interface GpsAttendancePanelProps {
   gpsSnapshot: GpsVerificationSnapshot | null;
   gpsErrorMsg: string;
   onVerifyLocation: () => void;
-  onGpsPunch: (action: 'checkin' | 'checkout') => void;
+  onGpsPunch: (action: 'checkin' | 'checkout', selfieUrl?: string) => void;
   onOpenLocationSettings?: () => void;
 }
 
@@ -112,7 +117,130 @@ export const GpsAttendancePanel: React.FC<GpsAttendancePanelProps> = ({
 }) => {
   const [alertsExpanded, setAlertsExpanded] = useState(false);
   const [showAllHistory, setShowAllHistory] = useState(false);
+  const [capturedSelfie, setCapturedSelfie] = useState<string>('');
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+  const [proofRecord, setProofRecord] = useState<AttendanceRecord | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const autoCheckedRef = useRef(false);
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setCameraOpen(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+    };
+  }, []);
+
+  const renderWatermarkedSelfie = (
+    source: HTMLVideoElement | HTMLImageElement,
+    srcW: number,
+    srcH: number
+  ): string => {
+    const maxDim = 320;
+    const scale = Math.min(1, maxDim / Math.max(srcW || 1, srcH || 1));
+    const w = Math.max(120, Math.round(srcW * scale));
+    const h = Math.max(120, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    ctx.drawImage(source, 0, 0, w, h);
+
+    // Stamp verification footer watermark
+    const stampTime = new Date().toLocaleTimeString('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const stampDate = new Date().toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+    const coordStr = gpsSnapshot
+      ? `${gpsSnapshot.lat.toFixed(4)}, ${gpsSnapshot.lng.toFixed(4)} (${gpsSnapshot.distanceMeters}m)`
+      : 'GPS Verified';
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+    ctx.fillRect(0, h - 30, w, 30);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.fillText(`${stampDate} · ${stampTime}`, 8, h - 17);
+    ctx.fillStyle = '#86efac';
+    ctx.font = '9px monospace';
+    ctx.fillText(coordStr.slice(0, 38), 8, h - 6);
+
+    return canvas.toDataURL('image/jpeg', 0.68).slice(0, 120000);
+  };
+
+  const startLiveCamera = async () => {
+    setCameraError('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      fileInputRef.current?.click();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 480 } },
+        audio: false,
+      });
+      streamRef.current = stream;
+      setCameraOpen(true);
+      requestAnimationFrame(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          void videoRef.current.play();
+        }
+      });
+    } catch {
+      setCameraError('Camera unavailable in this view — choose or capture a photo instead.');
+      fileInputRef.current?.click();
+    }
+  };
+
+  const captureFromVideo = () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth) return;
+    const dataUrl = renderWatermarkedSelfie(video, video.videoWidth, video.videoHeight);
+    if (dataUrl) {
+      setCapturedSelfie(dataUrl);
+    }
+    stopCamera();
+  };
+
+  const handleSelfieFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const dataUrl = renderWatermarkedSelfie(img, img.width, img.height);
+        if (dataUrl) setCapturedSelfie(dataUrl);
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const triggerGpsPunchWithSelfie = (action: 'checkin' | 'checkout') => {
+    const photo = capturedSelfie || undefined;
+    onGpsPunch(action, photo);
+    if (photo) setCapturedSelfie('');
+  };
 
   useEffect(() => {
     if (autoCheckedRef.current || gpsSnapshot || gpsLoading) return;
@@ -352,12 +480,121 @@ export const GpsAttendancePanel: React.FC<GpsAttendancePanelProps> = ({
               </div>
             )}
 
+            {/* Selfie Verification Capture (Timestamped + Geo-stamped) */}
+            <div className="rounded-2xl bg-[#F8FBFF] dark:bg-slate-800/60 border border-[#DCE6F5] dark:border-slate-700/80 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Camera className="w-4 h-4 text-[#1A85FF] shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-[#0F1F3D] dark:text-white truncate">
+                      Selfie Verification
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                      Attach a timestamped photo proof to prevent proxy check-in
+                    </div>
+                  </div>
+                </div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="user"
+                  onChange={handleSelfieFileUpload}
+                  className="hidden"
+                />
+                {!cameraOpen && !capturedSelfie && (
+                  <button
+                    type="button"
+                    onClick={() => void startLiveCamera()}
+                    className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EEF5FF] dark:bg-blue-950/60 border border-[#CBE2FF] dark:border-blue-800 text-[#1A85FF] dark:text-blue-300 text-[11px] font-bold hover:bg-blue-100/70 transition-colors"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Take Selfie</span>
+                  </button>
+                )}
+              </div>
+
+              {cameraError && (
+                <p className="text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                  {cameraError}
+                </p>
+              )}
+
+              {cameraOpen && (
+                <div className="space-y-2">
+                  <div className="relative rounded-2xl overflow-hidden bg-slate-950 aspect-video max-h-48 flex items-center justify-center">
+                    <video
+                      ref={videoRef}
+                      playsInline
+                      muted
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={stopCamera}
+                      className="py-2 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={captureFromVideo}
+                      className="py-2 rounded-xl bg-[#1A85FF] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Capture Photo</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {capturedSelfie && !cameraOpen && (
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <img
+                      src={capturedSelfie}
+                      alt="Check-in selfie preview"
+                      className="w-14 h-14 rounded-xl object-cover border border-emerald-300 dark:border-emerald-700 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#117A37] dark:text-emerald-400">
+                        Selfie Ready
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Will attach automatically to your next punch
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void startLiveCamera()}
+                      className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-[#1A85FF]"
+                      title="Retake selfie"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCapturedSelfie('')}
+                      className="p-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400"
+                      title="Remove selfie"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Rounded Pill GPS Check In & GPS Check Out Actions */}
             <div className="grid grid-cols-2 gap-2.5 sm:gap-3 pt-0.5">
               <button
                 type="button"
                 disabled={gpsLoading || Boolean(todayEmpRecord?.checkInTime)}
-                onClick={() => onGpsPunch('checkin')}
+                onClick={() => triggerGpsPunchWithSelfie('checkin')}
                 className="min-h-[48px] px-4 py-3 rounded-full bg-gradient-to-r from-[#22B55A] to-[#139642] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shadow-[0_6px_14px_rgba(20,150,66,0.28)] hover:opacity-95 active:scale-[0.98] disabled:opacity-45 transition-all"
               >
                 {gpsLoading ? (
@@ -374,7 +611,7 @@ export const GpsAttendancePanel: React.FC<GpsAttendancePanelProps> = ({
                   !todayEmpRecord?.checkInTime ||
                   Boolean(todayEmpRecord?.checkOutTime)
                 }
-                onClick={() => onGpsPunch('checkout')}
+                onClick={() => triggerGpsPunchWithSelfie('checkout')}
                 className="min-h-[48px] px-4 py-3 rounded-full bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 shadow-[0_6px_14px_rgba(0,98,230,0.28)] hover:opacity-95 active:scale-[0.98] disabled:opacity-45 transition-all"
               >
                 {gpsLoading ? (
@@ -470,6 +707,99 @@ export const GpsAttendancePanel: React.FC<GpsAttendancePanelProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Live Agency Geofence Radar Map */}
+            {settings.workplaceLocations.length > 0 && (() => {
+              const primarySite = settings.workplaceLocations[0];
+              const maxRadius = Math.max(100, primarySite.radiusMeters || settings.defaultRadiusMeters || 200);
+              const cosLat = Math.cos((primarySite.latitude * Math.PI) / 180) || 1;
+              const toRadarPoint = (lat: number, lng: number) => {
+                const dyMeters = (lat - primarySite.latitude) * 111320;
+                const dxMeters = (lng - primarySite.longitude) * 111320 * cosLat;
+                const dist = Math.sqrt(dxMeters * dxMeters + dyMeters * dyMeters);
+                const maxPlot = maxRadius * 1.45;
+                const scale = dist > maxPlot ? maxPlot / dist : 1;
+                const px = 110 + ((dxMeters * scale) / maxPlot) * 82;
+                const py = 90 - ((dyMeters * scale) / maxPlot) * 70;
+                return { x: px, y: py, dist: Math.round(dist) };
+              };
+
+              const recentPins = gpsHistory
+                .filter((r) => r.checkInLat !== 0 || r.checkOutLat !== 0)
+                .slice(0, 8)
+                .map((r) => {
+                  const pt = toRadarPoint(r.checkInLat || r.checkOutLat, r.checkInLng || r.checkOutLng);
+                  return { rec: r, ...pt };
+                });
+
+              const livePoint = gpsSnapshot
+                ? toRadarPoint(gpsSnapshot.lat, gpsSnapshot.lng)
+                : null;
+
+              return (
+                <div className="rounded-2xl bg-[#F4F8FF] dark:bg-slate-800/50 border border-[#DCE8FA] dark:border-slate-700/80 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-[#0F1F3D] dark:text-white truncate">
+                      Agency Geofence Radar · {primarySite.name}
+                    </span>
+                    <span className="font-mono text-[10px] font-bold text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                      {maxRadius}m zone
+                    </span>
+                  </div>
+                  <svg
+                    viewBox="0 0 220 180"
+                    className="w-full h-40 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800"
+                    role="img"
+                    aria-label="Geofence radar plotting workplace radius and GPS punches"
+                  >
+                    {/* Crosshair grid */}
+                    <line x1="110" y1="10" x2="110" y2="170" stroke="currentColor" className="text-slate-200 dark:text-slate-800" strokeDasharray="3 3" />
+                    <line x1="20" y1="90" x2="200" y2="90" stroke="currentColor" className="text-slate-200 dark:text-slate-800" strokeDasharray="3 3" />
+                    {/* Outer boundary ring */}
+                    <circle cx="110" cy="90" r="72" fill="none" stroke="currentColor" className="text-slate-200 dark:text-slate-800" strokeWidth="1" />
+                    {/* Approved geofence circle */}
+                    <circle cx="110" cy="90" r="52" fill="rgba(22, 163, 74, 0.10)" stroke="#16A34A" strokeWidth="1.5" strokeDasharray="4 3" />
+                    {/* Workplace center */}
+                    <circle cx="110" cy="90" r="5" fill="#1A85FF" stroke="#ffffff" strokeWidth="1.5" />
+                    {/* Recent GPS punch pins */}
+                    {recentPins.map((pin) => (
+                      <g
+                        key={pin.rec.id}
+                        className="cursor-pointer"
+                        onClick={() => setProofRecord(pin.rec)}
+                      >
+                        <circle
+                          cx={pin.x}
+                          cy={pin.y}
+                          r={pin.rec.checkInSelfieUrl ? 5.5 : 4}
+                          fill={pin.rec.locationSuspicious ? '#E11D48' : '#16A34A'}
+                          stroke="#ffffff"
+                          strokeWidth="1.5"
+                        />
+                        <title>
+                          {`${pin.rec.employeeName} · ${pin.rec.date} (${pin.dist}m)`}
+                        </title>
+                      </g>
+                    ))}
+                    {/* Live verified GPS location */}
+                    {livePoint && (
+                      <circle
+                        cx={livePoint.x}
+                        cy={livePoint.y}
+                        r="6"
+                        fill={gpsSnapshot?.withinRadius ? '#2563EB' : '#E11D48'}
+                        stroke="#ffffff"
+                        strokeWidth="2"
+                      />
+                    )}
+                  </svg>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                    <span>Blue center: Office · Green dots: Valid punches · Red: Flagged</span>
+                    <span>Tap any dot or log to inspect proof</span>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Approved Workplace Locations List */}
             <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
@@ -648,53 +978,163 @@ export const GpsAttendancePanel: React.FC<GpsAttendancePanelProps> = ({
                   </p>
                 </div>
               ) : (
-                gpsHistory.map((rec) => (
-                  <div
-                    key={rec.id}
-                    className="px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-blue-50/25 dark:hover:bg-slate-800/40 transition-colors"
-                  >
-                    <div className="flex items-start gap-3 min-w-0">
-                      <div
-                        className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
-                          rec.locationSuspicious
-                            ? 'bg-[#FFE4EA] dark:bg-rose-950/70 text-[#E11D48]'
-                            : 'bg-[#E7F8EC] dark:bg-emerald-950/70 text-[#16A34A]'
-                        }`}
-                      >
-                        <MapPin className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-xs sm:text-[13px] font-extrabold text-[#0F1F3D] dark:text-white truncate">
-                          {formatReadableDate(rec.date)}
-                          {canManage ? ` · ${rec.employeeName}` : ''}
-                        </div>
-                        <div className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
-                          In: {formatTime12Hr(rec.checkInTime)} | Out:{' '}
-                          {formatTime12Hr(rec.checkOutTime)}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          Location: {resolveSiteLabel(rec)}
-                          {rec.distanceMeters > 0 ? ` (${rec.distanceMeters} m)` : ''}
-                        </div>
-                      </div>
-                    </div>
-
-                    <span
-                      className={`shrink-0 px-3 py-1 rounded-full text-[11px] font-bold ${
-                        rec.locationSuspicious
-                          ? 'bg-[#FFE4EA] text-[#C81E3D] dark:bg-rose-950/70 dark:text-rose-300'
-                          : 'bg-[#DDFCE6] text-[#117A37] dark:bg-emerald-950/70 dark:text-emerald-300'
-                      }`}
+                gpsHistory.map((rec) => {
+                  const hasSelfie = Boolean(rec.checkInSelfieUrl || rec.checkOutSelfieUrl);
+                  return (
+                    <button
+                      key={rec.id}
+                      type="button"
+                      onClick={() => setProofRecord(rec)}
+                      className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-blue-50/25 dark:hover:bg-slate-800/40 transition-colors"
                     >
-                      {rec.locationSuspicious ? 'Flagged' : 'Valid'}
-                    </span>
-                  </div>
-                ))
+                      <div className="flex items-start gap-3 min-w-0">
+                        {rec.checkInSelfieUrl ? (
+                          <img
+                            src={rec.checkInSelfieUrl}
+                            alt={`${rec.employeeName} punch selfie`}
+                            className="w-10 h-10 rounded-xl object-cover border border-emerald-300 dark:border-emerald-700 shrink-0 mt-0.5"
+                          />
+                        ) : (
+                          <div
+                            className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
+                              rec.locationSuspicious
+                                ? 'bg-[#FFE4EA] dark:bg-rose-950/70 text-[#E11D48]'
+                                : 'bg-[#E7F8EC] dark:bg-emerald-950/70 text-[#16A34A]'
+                            }`}
+                          >
+                            <MapPin className="w-4 h-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-xs sm:text-[13px] font-extrabold text-[#0F1F3D] dark:text-white truncate">
+                            {formatReadableDate(rec.date)}
+                            {canManage ? ` · ${rec.employeeName}` : ''}
+                          </div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                            In: {formatTime12Hr(rec.checkInTime)} | Out:{' '}
+                            {formatTime12Hr(rec.checkOutTime)}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            Location: {resolveSiteLabel(rec)}
+                            {rec.distanceMeters > 0 ? ` (${rec.distanceMeters} m)` : ''}
+                            {hasSelfie ? ' · Selfie verified' : ''}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                            rec.locationSuspicious
+                              ? 'bg-[#FFE4EA] text-[#C81E3D] dark:bg-rose-950/70 dark:text-rose-300'
+                              : 'bg-[#DDFCE6] text-[#117A37] dark:bg-emerald-950/70 dark:text-emerald-300'
+                          }`}
+                        >
+                          {rec.locationSuspicious ? 'Flagged' : 'Valid'}
+                        </span>
+                        <Eye className="w-3.5 h-3.5 text-slate-400" />
+                      </div>
+                    </button>
+                  );
+                })
               )}
             </div>
           </section>
         </div>
       </div>
+
+      {/* Selfie + Geofence Proof Inspection Modal */}
+      {proofRecord && (
+        <div className="fixed inset-0 z-[70] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 rounded-3xl w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="font-display font-extrabold text-sm sm:text-base text-[#0F1F3D] dark:text-white truncate">
+                  Punch Verification Proof
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {proofRecord.employeeName} · {formatReadableDate(proofRecord.date)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProofRecord(null)}
+                aria-label="Close proof modal"
+                className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              {(proofRecord.checkInSelfieUrl || proofRecord.checkOutSelfieUrl) ? (
+                <div className="grid grid-cols-2 gap-3">
+                  {proofRecord.checkInSelfieUrl && (
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                        Check-In Selfie ({formatTime12Hr(proofRecord.checkInTime)})
+                      </div>
+                      <img
+                        src={proofRecord.checkInSelfieUrl}
+                        alt="Check-in selfie"
+                        className="w-full aspect-square rounded-2xl object-cover border border-slate-200 dark:border-slate-700"
+                      />
+                    </div>
+                  )}
+                  {proofRecord.checkOutSelfieUrl && (
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                        Check-Out Selfie ({formatTime12Hr(proofRecord.checkOutTime)})
+                      </div>
+                      <img
+                        src={proofRecord.checkOutSelfieUrl}
+                        alt="Check-out selfie"
+                        className="w-full aspect-square rounded-2xl object-cover border border-slate-200 dark:border-slate-700"
+                      />
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-4 text-center text-slate-500 dark:text-slate-400">
+                  No selfie photo was attached to this GPS punch.
+                </div>
+              )}
+
+              <div className="rounded-2xl bg-[#F8FBFF] dark:bg-slate-800/60 border border-[#DCE8FA] dark:border-slate-700 p-3.5 space-y-2">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">Location</span>
+                  <span className="font-bold text-[#0F1F3D] dark:text-white text-right">
+                    {resolveSiteLabel(proofRecord)}
+                    {proofRecord.distanceMeters > 0 ? ` (${proofRecord.distanceMeters}m)` : ''}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">Check-In / Out</span>
+                  <span className="font-bold text-[#0F1F3D] dark:text-white tabular-nums">
+                    {formatTime12Hr(proofRecord.checkInTime)} · {formatTime12Hr(proofRecord.checkOutTime)}
+                  </span>
+                </div>
+                {(proofRecord.checkInLat !== 0 || proofRecord.checkInLng !== 0) && (
+                  <div className="flex justify-between items-center gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-700">
+                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {proofRecord.checkInLat.toFixed(5)}, {proofRecord.checkInLng.toFixed(5)}
+                    </span>
+                    <a
+                      href={`https://www.google.com/maps?q=${proofRecord.checkInLat},${proofRecord.checkInLng}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-bold text-[#1A85FF] hover:underline"
+                    >
+                      <span>Open Map</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

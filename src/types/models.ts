@@ -67,6 +67,29 @@ export interface PublicHoliday {
   name: string;
 }
 
+export type SalaryTemplateEmploymentType =
+  | 'full_time'
+  | 'contractor'
+  | 'part_time'
+  | 'custom';
+
+export interface SalaryTemplate {
+  id: string;
+  name: string;
+  employmentType: SalaryTemplateEmploymentType;
+  description?: string;
+  department: string;
+  designation: string;
+  monthlySalary: number;
+  dailyWage: number;
+  workingHours: number;
+  shiftStartTime: string; // HH:mm
+  shiftEndTime: string; // HH:mm
+  weeklyOff: string;
+  overtimeRatePerHour: number;
+  preferredPayoutMode?: '' | 'upi' | 'cash' | 'bank_transfer';
+}
+
 export interface BusinessSettings {
   id: string; // 'business_config'
   businessName: string;
@@ -90,6 +113,16 @@ export interface BusinessSettings {
   casualLeaveQuotaPerYear: number;
   sickLeaveQuotaPerYear: number;
   medicalLeavePayMode?: MedicalLeavePayMode;
+  perfectAttendanceBonusAmount?: number;
+  advanceRiskThresholdPct?: number;
+  payslipLogoUrl?: string;
+  payslipAddress?: string;
+  payslipBankName?: string;
+  payslipBankAccountNumber?: string;
+  payslipBankIfsc?: string;
+  payslipBankBranch?: string;
+  payslipShowBankDetails?: boolean;
+  salaryTemplates?: SalaryTemplate[];
   payrollCycleDay: number;
   currency: string;
   dateFormat: string;
@@ -150,11 +183,13 @@ export interface Employee {
   bankAccountNumber: string;
   bankIfsc: string;
   upiId?: string;
+  preferredPayoutMode?: '' | 'upi' | 'cash' | 'bank_transfer';
   aadhaarNumber?: string;
   aadhaarDocUrl?: string;
   panNumber?: string;
   panDocUrl?: string;
   drivingLicenseNumber?: string;
+  drivingLicenseExpiry?: string; // YYYY-MM-DD
   drivingLicenseDocUrl?: string;
   emergencyContactName: string;
   emergencyContactPhone: string;
@@ -191,6 +226,8 @@ export interface AttendanceRecord {
   locationSuspicious: boolean;
   suspiciousReason: string;
   qrTokenUsed: string;
+  checkInSelfieUrl?: string;
+  checkOutSelfieUrl?: string;
   notes: string;
   markedBy: string;
   adminEmails: string[];

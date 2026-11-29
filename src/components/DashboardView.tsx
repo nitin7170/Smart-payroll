@@ -30,6 +30,10 @@ import {
 } from '../services/payrollService';
 import { computePayrollDashboardTotals } from '../services/paymentService';
 import { AttendanceHeatmap } from './dashboard/AttendanceHeatmap';
+import { SalaryProjectionCard } from './dashboard/SalaryProjectionCard';
+import { PayoutPlannerCard } from './dashboard/PayoutPlannerCard';
+import { ComplianceExpiryRadar } from './dashboard/ComplianceExpiryRadar';
+import { PunctualityLeaderboardCard } from './dashboard/PunctualityLeaderboardCard';
 import adminMascotImg from '../assets/images/admin_mascot_1795198605145.jpg';
 
 const AVATAR_BG = [
@@ -83,6 +87,7 @@ export const DashboardView: React.FC = () => {
     isSyncing,
     pendingSyncCount,
     syncNow,
+    saveEmployee,
     navigateTo,
     can,
   } = useApp();
@@ -865,6 +870,70 @@ export const DashboardView: React.FC = () => {
           })
         }
       />
+
+      {/* 4B. Salary Projection (Upcoming Month Payroll Estimate) */}
+      {role !== 'EMPLOYEE' && (
+        <SalaryProjectionCard
+          employees={employees}
+          advances={advances}
+          payrolls={payrolls}
+          settings={settings}
+          todayISO={todayISO}
+          currentMonthPayrollCost={monthlySummary.totalPayrollCost}
+          onOpenPayroll={() => navigateTo('payroll')}
+          onOpenEmployee={(query) =>
+            navigateTo('employees', { employeeSearch: query })
+          }
+        />
+      )}
+
+      {/* 4C. Payout Day Cash & UPI Planner + Advance Risk Alerts */}
+      {role !== 'EMPLOYEE' && (
+        <PayoutPlannerCard
+          employees={employees}
+          attendance={attendance}
+          leaves={leaves}
+          payrolls={payrolls}
+          salaryPayments={salaryPayments}
+          advances={advances}
+          settings={settings}
+          todayISO={todayISO}
+          onUpdatePayoutMode={
+            can('manage_employees')
+              ? async (emp, mode) => {
+                  await saveEmployee({ ...emp, preferredPayoutMode: mode }, false);
+                }
+              : undefined
+          }
+          onOpenAdvances={() => navigateTo('advances')}
+          onOpenPayroll={() => navigateTo('payroll')}
+        />
+      )}
+
+      {/* 4D. Compliance Expiry Radar & Punctuality Bonus Streaks */}
+      {role !== 'EMPLOYEE' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-4 items-stretch">
+          <ComplianceExpiryRadar
+            employees={employees}
+            todayISO={todayISO}
+            onOpenEmployee={(query) =>
+              navigateTo('employees', { employeeSearch: query })
+            }
+          />
+          <PunctualityLeaderboardCard
+            employees={employees}
+            attendance={attendance}
+            settings={settings}
+            todayISO={todayISO}
+            onOpenEmployeePayroll={(employeeId) =>
+              navigateTo('payroll', { payrollEmployeeId: employeeId })
+            }
+            onOpenSettings={
+              can('manage_settings') ? () => navigateTo('settings') : undefined
+            }
+          />
+        </div>
+      )}
 
       {/* 5. Payroll Overview (Left) + Pending Approvals Card (Right) */}
       <div className="grid grid-cols-[1.85fr_1fr] sm:grid-cols-[2.1fr_1fr] gap-2.5 sm:gap-3.5 items-stretch">

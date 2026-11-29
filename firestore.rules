@@ -109,7 +109,10 @@ service cloud.firestore {
         'halfDayHoursThreshold', 'fullDayHoursThreshold', 'overtimeEnabled', 'overtimeMultiplier',
         'weeklyOffDays', 'publicHolidays', 'salaryCalculationMethod', 'payrollCycleMode',
         'endOfMonthPolicy', 'paidLeaveQuotaPerYear', 'casualLeaveQuotaPerYear',
-        'sickLeaveQuotaPerYear', 'medicalLeavePayMode', 'payrollCycleDay', 'currency', 'dateFormat',
+        'sickLeaveQuotaPerYear', 'medicalLeavePayMode', 'perfectAttendanceBonusAmount', 'advanceRiskThresholdPct',
+        'payslipLogoUrl', 'payslipAddress', 'payslipBankName', 'payslipBankAccountNumber',
+        'payslipBankIfsc', 'payslipBankBranch', 'payslipShowBankDetails', 'salaryTemplates',
+        'payrollCycleDay', 'currency', 'dateFormat',
         'qrRotationSecret', 'adminEmails', 'clientUpdatedAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
@@ -137,6 +140,16 @@ service cloud.firestore {
       isNum(data.casualLeaveQuotaPerYear) &&
       isNum(data.sickLeaveQuotaPerYear) &&
       (!('medicalLeavePayMode' in data) || data.medicalLeavePayMode in ['paid', 'half_paid', 'unpaid']) &&
+      (!('perfectAttendanceBonusAmount' in data) || (isNum(data.perfectAttendanceBonusAmount) && data.perfectAttendanceBonusAmount >= 0 && data.perfectAttendanceBonusAmount <= 50000)) &&
+      (!('advanceRiskThresholdPct' in data) || (isNum(data.advanceRiskThresholdPct) && data.advanceRiskThresholdPct >= 10 && data.advanceRiskThresholdPct <= 100)) &&
+      (!('payslipLogoUrl' in data) || isStr(data.payslipLogoUrl, 150000)) &&
+      (!('payslipAddress' in data) || isStr(data.payslipAddress, 300)) &&
+      (!('payslipBankName' in data) || isStr(data.payslipBankName, 100)) &&
+      (!('payslipBankAccountNumber' in data) || isStr(data.payslipBankAccountNumber, 40)) &&
+      (!('payslipBankIfsc' in data) || isStr(data.payslipBankIfsc, 20)) &&
+      (!('payslipBankBranch' in data) || isStr(data.payslipBankBranch, 100)) &&
+      (!('payslipShowBankDetails' in data) || data.payslipShowBankDetails is bool) &&
+      (!('salaryTemplates' in data) || (data.salaryTemplates is list && data.salaryTemplates.size() <= 20 && (data.salaryTemplates.size() == 0 || data.salaryTemplates[0] is map))) &&
       isNum(data.payrollCycleDay) && data.payrollCycleDay >= 1 && data.payrollCycleDay <= 28 &&
       isNonEmptyStr(data.currency, 10) &&
       isNonEmptyStr(data.dateFormat, 20) &&
@@ -202,9 +215,9 @@ service cloud.firestore {
         'id', 'employeeCode', 'fullName', 'email', 'employeeUid', 'mobile', 'address',
         'joiningDate', 'designation', 'department', 'status', 'monthlySalary', 'dailyWage',
         'workingHours', 'shiftStartTime', 'shiftEndTime', 'weeklyOff', 'overtimeRatePerHour',
-        'bankName', 'bankAccountNumber', 'bankIfsc', 'upiId',
+        'bankName', 'bankAccountNumber', 'bankIfsc', 'upiId', 'preferredPayoutMode',
         'aadhaarNumber', 'aadhaarDocUrl', 'panNumber', 'panDocUrl',
-        'drivingLicenseNumber', 'drivingLicenseDocUrl',
+        'drivingLicenseNumber', 'drivingLicenseExpiry', 'drivingLicenseDocUrl',
         'emergencyContactName',
         'emergencyContactPhone', 'photoUrl', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
       ]) &&
@@ -230,11 +243,13 @@ service cloud.firestore {
       isStr(data.bankAccountNumber, 40) &&
       isStr(data.bankIfsc, 20) &&
       (!('upiId' in data) || isStr(data.upiId, 100)) &&
+      (!('preferredPayoutMode' in data) || data.preferredPayoutMode in ['', 'upi', 'cash', 'bank_transfer']) &&
       (!('aadhaarNumber' in data) || isStr(data.aadhaarNumber, 20)) &&
       (!('aadhaarDocUrl' in data) || isStr(data.aadhaarDocUrl, 200000)) &&
       (!('panNumber' in data) || isStr(data.panNumber, 20)) &&
       (!('panDocUrl' in data) || isStr(data.panDocUrl, 200000)) &&
       (!('drivingLicenseNumber' in data) || isStr(data.drivingLicenseNumber, 30)) &&
+      (!('drivingLicenseExpiry' in data) || isStr(data.drivingLicenseExpiry, 15)) &&
       (!('drivingLicenseDocUrl' in data) || isStr(data.drivingLicenseDocUrl, 200000)) &&
       isStr(data.emergencyContactName, 120) &&
       isStr(data.emergencyContactPhone, 20) &&
@@ -259,7 +274,8 @@ service cloud.firestore {
         'shiftName', 'checkInTime', 'checkOutTime', 'workHours', 'isLate', 'lateMinutes',
         'isEarlyDeparture', 'earlyDepartureMinutes', 'overtimeHours', 'missingCheckOut',
         'checkInLat', 'checkInLng', 'checkOutLat', 'checkOutLng', 'distanceMeters',
-        'locationSuspicious', 'suspiciousReason', 'qrTokenUsed', 'notes', 'markedBy',
+        'locationSuspicious', 'suspiciousReason', 'qrTokenUsed', 'checkInSelfieUrl', 'checkOutSelfieUrl',
+        'notes', 'markedBy',
         'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
@@ -287,6 +303,8 @@ service cloud.firestore {
       data.locationSuspicious is bool &&
       isStr(data.suspiciousReason, 200) &&
       isStr(data.qrTokenUsed, 100) &&
+      (!('checkInSelfieUrl' in data) || isStr(data.checkInSelfieUrl, 120000)) &&
+      (!('checkOutSelfieUrl' in data) || isStr(data.checkOutSelfieUrl, 120000)) &&
       isStr(data.notes, 300) &&
       isNonEmptyStr(data.markedBy, 120) &&
       isValidAdminEmails(data.adminEmails) &&
@@ -544,7 +562,23 @@ service cloud.firestore {
       allow update: if isVerified() && isValidId(settingId) && isValidSettings(incoming()) &&
         incoming().id == existing().id &&
         incoming().updatedAt == request.time &&
-        isSuperAdmin();
+        (
+          isSuperAdmin() ||
+          (
+            hasRole(['ACCOUNTS_ADMIN']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'payslipLogoUrl', 'payslipAddress', 'payslipBankName',
+              'payslipBankAccountNumber', 'payslipBankIfsc', 'payslipBankBranch',
+              'payslipShowBankDetails', 'salaryTemplates', 'clientUpdatedAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            hasRole(['HR_ADMIN']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'salaryTemplates', 'clientUpdatedAt', 'updatedAt'
+            ])
+          )
+        );
       allow delete: if false;
     }
 
@@ -612,9 +646,9 @@ service cloud.firestore {
             'fullName', 'email', 'employeeUid', 'mobile', 'address', 'joiningDate',
             'designation', 'department', 'status', 'monthlySalary', 'dailyWage',
             'workingHours', 'shiftStartTime', 'shiftEndTime', 'weeklyOff',
-            'overtimeRatePerHour', 'bankName', 'bankAccountNumber', 'bankIfsc', 'upiId',
+            'overtimeRatePerHour', 'bankName', 'bankAccountNumber', 'bankIfsc', 'upiId', 'preferredPayoutMode',
             'aadhaarNumber', 'aadhaarDocUrl', 'panNumber', 'panDocUrl',
-            'drivingLicenseNumber', 'drivingLicenseDocUrl',
+            'drivingLicenseNumber', 'drivingLicenseExpiry', 'drivingLicenseDocUrl',
             'emergencyContactName', 'emergencyContactPhone', 'photoUrl',
             'adminEmails', 'clientUpdatedAt', 'updatedAt'
           ]))
@@ -650,14 +684,14 @@ service cloud.firestore {
             'isLate', 'lateMinutes', 'isEarlyDeparture', 'earlyDepartureMinutes',
             'overtimeHours', 'missingCheckOut', 'checkInLat', 'checkInLng',
             'checkOutLat', 'checkOutLng', 'distanceMeters', 'locationSuspicious',
-            'suspiciousReason', 'qrTokenUsed', 'notes', 'markedBy', 'adminEmails',
+            'suspiciousReason', 'qrTokenUsed', 'checkInSelfieUrl', 'checkOutSelfieUrl', 'notes', 'markedBy', 'adminEmails',
             'clientUpdatedAt', 'updatedAt'
           ])) ||
           (existing().employeeUid == request.auth.uid &&
            existing().checkOutTime == '' &&
            incoming().diff(existing()).affectedKeys().hasOnly([
              'checkOutTime', 'workHours', 'isEarlyDeparture', 'earlyDepartureMinutes',
-             'overtimeHours', 'missingCheckOut', 'checkOutLat', 'checkOutLng',
+             'overtimeHours', 'missingCheckOut', 'checkOutLat', 'checkOutLng', 'checkOutSelfieUrl',
              'status', 'clientUpdatedAt', 'updatedAt'
            ]))
         );

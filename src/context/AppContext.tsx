@@ -106,8 +106,9 @@ export interface NavigationIntent {
   attendanceDate?: string;
   attendanceFilter?: 'all' | 'present' | 'late' | 'absent' | 'unmarked';
   openAddEmployee?: boolean;
+  salaryTemplateId?: string;
   employeeSearch?: string;
-  payrollViewTab?: 'cycles' | 'statements' | 'history';
+  payrollViewTab?: 'cycles' | 'statements' | 'history' | 'templates';
   payrollEmployeeId?: string;
   payrollRecordId?: string;
 }
@@ -213,6 +214,7 @@ interface AppContextValue {
     reason: string;
   }) => Promise<ReversePaymentOutcome>;
   saveAdvance: (advance: SalaryAdvance, isNew?: boolean) => Promise<void>;
+  deleteAdvance: (advanceId: string) => Promise<void>;
   saveAdminInvite: (invite: AdminInvite) => Promise<void>;
   deleteAdminInvite: (inviteId: string) => Promise<void>;
   updateAdminUser: (admin: AdminUser) => Promise<void>;
@@ -1329,6 +1331,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [getAdminEmailsList, isOnline, logAction, notify, refreshDraftPayrollsForEmployees, refreshFromLocal]
   );
 
+  const deleteAdvance = useCallback(
+    async (advanceId: string) => {
+      if (!can('delete_records')) {
+        notify('Only Super Admins can delete salary advance entries.', 'error');
+        return;
+      }
+      const existing = await localDb.advances.get(advanceId);
+      await deleteLocalAndQueue('advances', advanceId);
+      await logAction(
+        'DELETE_ADVANCE',
+        'advances',
+        advanceId,
+        existing
+          ? `Deleted salary advance of INR ${existing.amount} for ${existing.employeeName}`
+          : `Deleted salary advance ${advanceId}`
+      );
+      if (existing?.employeeId) {
+        await refreshDraftPayrollsForEmployees([existing.employeeId]);
+      }
+      await refreshFromLocal();
+      notify(
+        existing
+          ? `Salary advance of ₹${existing.amount.toLocaleString('en-IN')} for ${existing.employeeName} deleted.`
+          : 'Salary advance entry deleted.',
+        'info'
+      );
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [can, isOnline, logAction, notify, refreshDraftPayrollsForEmployees, refreshFromLocal]
+  );
+
   const saveAdminInvite = useCallback(
     async (invite: AdminInvite) => {
       const prev = await localDb.adminInvites.get(invite.id);
@@ -1579,6 +1612,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       recordSalaryPayment,
       reverseSalaryPayment,
       saveAdvance,
+      deleteAdvance,
       saveAdminInvite,
       deleteAdminInvite,
       updateAdminUser,
@@ -1638,6 +1672,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       recordSalaryPayment,
       reverseSalaryPayment,
       saveAdvance,
+      deleteAdvance,
       saveAdminInvite,
       deleteAdminInvite,
       updateAdminUser,
