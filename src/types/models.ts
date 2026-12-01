@@ -186,6 +186,9 @@ export interface Employee {
   preferredPayoutMode?: '' | 'upi' | 'cash' | 'bank_transfer';
   aadhaarNumber?: string;
   aadhaarDocUrl?: string;
+  aadhaarVerified?: boolean;
+  aadhaarVerifiedAt?: string; // YYYY-MM-DD
+  aadhaarVerificationMethod?: '' | 'uidai_qr' | 'uidai_xml';
   panNumber?: string;
   panDocUrl?: string;
   drivingLicenseNumber?: string;

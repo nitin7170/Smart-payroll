@@ -216,7 +216,8 @@ service cloud.firestore {
         'joiningDate', 'designation', 'department', 'status', 'monthlySalary', 'dailyWage',
         'workingHours', 'shiftStartTime', 'shiftEndTime', 'weeklyOff', 'overtimeRatePerHour',
         'bankName', 'bankAccountNumber', 'bankIfsc', 'upiId', 'preferredPayoutMode',
-        'aadhaarNumber', 'aadhaarDocUrl', 'panNumber', 'panDocUrl',
+        'aadhaarNumber', 'aadhaarDocUrl', 'aadhaarVerified', 'aadhaarVerifiedAt', 'aadhaarVerificationMethod',
+        'panNumber', 'panDocUrl',
         'drivingLicenseNumber', 'drivingLicenseExpiry', 'drivingLicenseDocUrl',
         'emergencyContactName',
         'emergencyContactPhone', 'photoUrl', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
@@ -246,6 +247,9 @@ service cloud.firestore {
       (!('preferredPayoutMode' in data) || data.preferredPayoutMode in ['', 'upi', 'cash', 'bank_transfer']) &&
       (!('aadhaarNumber' in data) || isStr(data.aadhaarNumber, 20)) &&
       (!('aadhaarDocUrl' in data) || isStr(data.aadhaarDocUrl, 200000)) &&
+      (!('aadhaarVerified' in data) || data.aadhaarVerified is bool) &&
+      (!('aadhaarVerifiedAt' in data) || isStr(data.aadhaarVerifiedAt, 20)) &&
+      (!('aadhaarVerificationMethod' in data) || data.aadhaarVerificationMethod in ['', 'uidai_qr', 'uidai_xml']) &&
       (!('panNumber' in data) || isStr(data.panNumber, 20)) &&
       (!('panDocUrl' in data) || isStr(data.panDocUrl, 200000)) &&
       (!('drivingLicenseNumber' in data) || isStr(data.drivingLicenseNumber, 30)) &&
@@ -647,7 +651,8 @@ service cloud.firestore {
             'designation', 'department', 'status', 'monthlySalary', 'dailyWage',
             'workingHours', 'shiftStartTime', 'shiftEndTime', 'weeklyOff',
             'overtimeRatePerHour', 'bankName', 'bankAccountNumber', 'bankIfsc', 'upiId', 'preferredPayoutMode',
-            'aadhaarNumber', 'aadhaarDocUrl', 'panNumber', 'panDocUrl',
+            'aadhaarNumber', 'aadhaarDocUrl', 'aadhaarVerified', 'aadhaarVerifiedAt', 'aadhaarVerificationMethod',
+            'panNumber', 'panDocUrl',
             'drivingLicenseNumber', 'drivingLicenseExpiry', 'drivingLicenseDocUrl',
             'emergencyContactName', 'emergencyContactPhone', 'photoUrl',
             'adminEmails', 'clientUpdatedAt', 'updatedAt'

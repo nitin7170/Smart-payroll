@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   BookUser,
@@ -36,7 +37,9 @@ import {
   PauseCircle,
   Phone,
   Plus,
+  QrCode,
   Receipt,
+  ScanLine,
   Search,
   Share2,
   ShieldAlert,
@@ -83,8 +86,11 @@ import {
   sharePaymentReceiptViaWhatsApp,
 } from '../utils/exports';
 import { IndividualAttendanceModal } from './attendance/IndividualAttendanceModal';
+import { DocumentScannerModal, type KycDocField } from './employees/DocumentScannerModal';
+import { AadhaarOfflineVerifyModal } from './employees/AadhaarOfflineVerifyModal';
 import { SalaryPaymentModal } from './payroll/SalaryPaymentModal';
 import { BilingualDigestModal } from './payroll/BilingualDigestModal';
+import { isValidAadhaarNumber, normalizeAadhaarDigits } from '../utils/aadhaarOffline';
 
 const EMPTY_FORM = (nextCode: string): Omit<Employee, 'adminEmails' | 'clientUpdatedAt'> => ({
   id: nextCode,
@@ -112,6 +118,9 @@ const EMPTY_FORM = (nextCode: string): Omit<Employee, 'adminEmails' | 'clientUpd
   preferredPayoutMode: '',
   aadhaarNumber: '',
   aadhaarDocUrl: '',
+  aadhaarVerified: false,
+  aadhaarVerifiedAt: '',
+  aadhaarVerificationMethod: '',
   panNumber: '',
   panDocUrl: '',
   drivingLicenseNumber: '',
@@ -366,6 +375,11 @@ export const EmployeesView: React.FC = () => {
     subtitle?: string;
     url: string;
   } | null>(null);
+  const [scannerTarget, setScannerTarget] = useState<{
+    field: KycDocField;
+    label: string;
+    hint: string;
+  } | null>(null);
 
   const todayISO = getTodayISO();
 
@@ -411,6 +425,7 @@ export const EmployeesView: React.FC = () => {
   const [shiftEditHours, setShiftEditHours] = useState(9);
   const [shiftEditWeeklyOff, setShiftEditWeeklyOff] = useState('Sunday');
   const [appliedTemplateId, setAppliedTemplateId] = useState<string | null>(null);
+  const [aadhaarVerifyOpen, setAadhaarVerifyOpen] = useState(false);
 
   const canEdit = can('manage_employees');
   const canDelete = can('delete_records');
@@ -831,6 +846,9 @@ export const EmployeesView: React.FC = () => {
       preferredPayoutMode: emp.preferredPayoutMode || '',
       aadhaarNumber: emp.aadhaarNumber || '',
       aadhaarDocUrl: emp.aadhaarDocUrl || '',
+      aadhaarVerified: Boolean(emp.aadhaarVerified),
+      aadhaarVerifiedAt: emp.aadhaarVerifiedAt || '',
+      aadhaarVerificationMethod: emp.aadhaarVerificationMethod || '',
       panNumber: emp.panNumber || '',
       panDocUrl: emp.panDocUrl || '',
       drivingLicenseNumber: emp.drivingLicenseNumber || '',
@@ -1031,6 +1049,9 @@ export const EmployeesView: React.FC = () => {
       preferredPayoutMode: form.preferredPayoutMode || '',
       aadhaarNumber: formatAadhaarInput(form.aadhaarNumber || '').slice(0, 20),
       aadhaarDocUrl: (form.aadhaarDocUrl || '').slice(0, 200000),
+      aadhaarVerified: Boolean(form.aadhaarVerified),
+      aadhaarVerifiedAt: (form.aadhaarVerifiedAt || '').trim().slice(0, 20),
+      aadhaarVerificationMethod: form.aadhaarVerificationMethod || '',
       panNumber: (form.panNumber || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20),
       panDocUrl: (form.panDocUrl || '').slice(0, 200000),
       drivingLicenseNumber: (form.drivingLicenseNumber || '').trim().toUpperCase().slice(0, 30),
@@ -1506,6 +1527,56 @@ export const EmployeesView: React.FC = () => {
           previousMonthBalance={bilingualDigestRecord.previousMonthBalance}
           onClose={() => setBilingualDigestRecord(null)}
           onNotify={notify}
+        />
+      )}
+
+      {scannerTarget && (
+        <DocumentScannerModal
+          docField={scannerTarget.field}
+          docLabel={scannerTarget.label}
+          docHint={scannerTarget.hint}
+          onCapture={(dataUrl, sizeKb) => {
+            setForm((prev) => ({ ...prev, [scannerTarget.field]: dataUrl }));
+            notify(`${scannerTarget.label} scanned and attached (${sizeKb} KB).`, 'success');
+            setScannerTarget(null);
+          }}
+          onClose={() => setScannerTarget(null)}
+        />
+      )}
+
+      {aadhaarVerifyOpen && (
+        <AadhaarOfflineVerifyModal
+          currentName={form.fullName}
+          currentMobile={form.mobile}
+          currentAddress={form.address}
+          currentAadhaarNumber={form.aadhaarNumber || ''}
+          onApplyVerified={({
+            data,
+            applyName,
+            applyAddress,
+            applyAadhaarNumber,
+            applyPhoto,
+          }) => {
+            setForm((prev) => ({
+              ...prev,
+              aadhaarVerified: true,
+              aadhaarVerifiedAt: todayISO,
+              aadhaarVerificationMethod: data.source,
+              fullName: applyName && data.fullName ? data.fullName.slice(0, 120) : prev.fullName,
+              address: applyAddress && data.address ? data.address.slice(0, 300) : prev.address,
+              aadhaarNumber:
+                applyAadhaarNumber && data.aadhaarNumber
+                  ? formatAadhaarInput(data.aadhaarNumber)
+                  : prev.aadhaarNumber,
+              photoUrl: applyPhoto && data.photoDataUrl ? data.photoDataUrl : prev.photoUrl,
+            }));
+            setAadhaarVerifyOpen(false);
+            notify(
+              `Aadhaar verified offline via ${data.source === 'uidai_xml' ? 'UIDAI Paperless e-KYC XML' : 'UIDAI Official QR'}.`,
+              'success'
+            );
+          }}
+          onClose={() => setAadhaarVerifyOpen(false)}
         />
       )}
     </>
@@ -2228,87 +2299,311 @@ export const EmployeesView: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 3: IDENTITY & KYC DOCUMENTS (ALL OPTIONAL + IMAGE UPLOADS) */}
-          {regTab === 'kyc' && (
-            <div className="bg-white dark:bg-slate-900 border border-[#F2DFBA] dark:border-slate-800 rounded-[24px] overflow-hidden shadow-[0_4px_20px_rgba(15,23,42,0.04)]">
-              <div className="bg-gradient-to-r from-[#FFF7E6] via-[#FFFBF0] to-[#ECFEFF] dark:from-amber-950/40 dark:via-slate-900 dark:to-teal-950/30 px-4 sm:px-5 py-3.5 border-b border-[#F4E3C3] dark:border-slate-800 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#F59E0B] to-[#EA580C] text-white flex items-center justify-center shadow-sm shrink-0">
-                    <ShieldCheck className="w-4.5 h-4.5" />
+          {/* TAB 3: IDENTITY & KYC DOCUMENTS (CAMERA SCAN + FILE UPLOAD + VISUAL STATUS) */}
+          {regTab === 'kyc' && (() => {
+            const getDataUrlSizeKb = (url?: string): number => {
+              if (!url) return 0;
+              if (url.startsWith('data:')) {
+                const commaIdx = url.indexOf(',');
+                const b64 = commaIdx >= 0 ? url.slice(commaIdx + 1) : url;
+                return Math.max(1, Math.round(((b64.length * 3) / 4) / 1024));
+              }
+              return 0;
+            };
+
+            const aadhaarHasPhoto = Boolean(form.aadhaarDocUrl);
+            const panHasPhoto = Boolean(form.panDocUrl);
+            const dlHasPhoto = Boolean(form.drivingLicenseDocUrl);
+            const uploadedPhotoCount = [aadhaarHasPhoto, panHasPhoto, dlHasPhoto].filter(Boolean).length;
+
+            const renderDocStatus = (hasPhoto: boolean, hasNumber: boolean, url?: string) => {
+              if (hasPhoto) {
+                const kb = getDataUrlSizeKb(url);
+                return (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 shrink-0 tabular-nums">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{kb > 0 ? `Uploaded · ${kb} KB` : 'Uploaded'}</span>
+                  </span>
+                );
+              }
+              if (hasNumber) {
+                return (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 dark:text-amber-400 shrink-0">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>No Photo</span>
+                  </span>
+                );
+              }
+              return (
+                <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500 shrink-0">
+                  Pending
+                </span>
+              );
+            };
+
+            return (
+              <div className="bg-white dark:bg-slate-900 border border-[#F2DFBA] dark:border-slate-800 rounded-[24px] overflow-hidden shadow-[0_4px_20px_rgba(15,23,42,0.04)]">
+                {/* KYC Header */}
+                <div className="bg-gradient-to-r from-[#FFF7E6] via-[#FFFBF0] to-[#ECFEFF] dark:from-amber-950/40 dark:via-slate-900 dark:to-teal-950/30 px-4 sm:px-5 py-3.5 border-b border-[#F4E3C3] dark:border-slate-800 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#F59E0B] to-[#EA580C] text-white flex items-center justify-center shadow-sm shrink-0">
+                      <ShieldCheck className="w-4.5 h-4.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="font-display font-extrabold text-sm sm:text-base text-[#0F1F3D] dark:text-white leading-tight truncate">
+                        Identity &amp; KYC Documents
+                      </h3>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                        Scan cards directly with camera or upload image files · All optional
+                      </p>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <h3 className="font-display font-extrabold text-sm sm:text-base text-[#0F1F3D] dark:text-white leading-tight truncate">
-                      Identity &amp; KYC Documents
-                    </h3>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
-                      All fields below are optional · Upload card photos anytime
-                    </p>
+                  <div className="text-right shrink-0 tabular-nums">
+                    <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                      {uploadedPhotoCount}/3 Scanned
+                    </div>
+                    <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                      {kycAttachedCount}/3 Filled
+                    </div>
                   </div>
                 </div>
-                <span className="text-xs font-extrabold text-amber-700 dark:text-amber-300 shrink-0 tabular-nums">
-                  {kycAttachedCount}/3
-                </span>
-              </div>
 
-              <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                {/* Styled Indian Aadhaar Card */}
-                <div className="rounded-2xl overflow-hidden bg-gradient-to-b from-[#F4F9FF] to-[#FFFFFF] dark:from-slate-800/90 dark:to-slate-900 border border-[#C8DFF9] dark:border-slate-700 shadow-xs flex flex-col">
-                  <div className="h-1.5 bg-gradient-to-r from-[#FF9933] via-[#FFFFFF] to-[#138808]" />
-                  <div className="p-3.5 flex-1 flex flex-col gap-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="w-8 h-8 rounded-xl bg-[#E4F0FF] dark:bg-blue-950/70 text-[#0062E6] dark:text-sky-400 flex items-center justify-center shrink-0">
-                          <CreditCard className="w-4 h-4" />
-                        </span>
-                        <div>
-                          <div className="text-xs font-extrabold text-[#0F1F3D] dark:text-white">
-                            Aadhaar Card
-                          </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                            12-digit UID · Optional
-                          </div>
+                {/* Visual Document Checklist & Upload Progress Strip */}
+                <div className="px-4 sm:px-5 py-3 bg-slate-50/80 dark:bg-slate-950/40 border-b border-slate-200/80 dark:border-slate-800 space-y-2">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {[
+                      { label: 'Aadhaar', uploaded: aadhaarHasPhoto, hasNum: Boolean(form.aadhaarNumber?.trim()) },
+                      { label: 'PAN', uploaded: panHasPhoto, hasNum: Boolean(form.panNumber?.trim()) },
+                      { label: 'Licence', uploaded: dlHasPhoto, hasNum: Boolean(form.drivingLicenseNumber?.trim()) },
+                    ].map((item) => (
+                      <div key={item.label} className="space-y-1">
+                        <div
+                          className={`h-1.5 rounded-full transition-colors ${
+                            item.uploaded
+                              ? 'bg-emerald-500'
+                              : item.hasNum
+                              ? 'bg-amber-400'
+                              : 'bg-slate-200 dark:bg-slate-700'
+                          }`}
+                        />
+                        <div className="flex items-center justify-between gap-1 text-[11px]">
+                          <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
+                            {item.label}
+                          </span>
+                          <span
+                            className={`font-semibold truncate ${
+                              item.uploaded
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : item.hasNum
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-slate-400 dark:text-slate-500'
+                            }`}
+                          >
+                            {item.uploaded ? 'Uploaded' : item.hasNum ? 'No Photo' : 'Pending'}
+                          </span>
                         </div>
                       </div>
-                    </div>
+                    ))}
+                  </div>
+                </div>
 
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={14}
-                      placeholder="1234 5678 9012"
-                      value={form.aadhaarNumber || ''}
-                      onChange={(e) =>
-                        setForm({ ...form, aadhaarNumber: formatAadhaarInput(e.target.value) })
-                      }
-                      className="w-full px-3 py-2.5 min-h-[44px] text-sm font-mono font-bold tracking-wider border border-[#C6DCF7] dark:border-slate-600 rounded-xl bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:border-[#0062E6] focus:ring-2 focus:ring-blue-500/20 outline-none"
-                    />
-
-                    {form.aadhaarDocUrl ? (
-                      <div className="space-y-2 mt-auto">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDocPreview({
-                              title: 'Aadhaar Card',
-                              subtitle: form.aadhaarNumber || form.fullName,
-                              url: form.aadhaarDocUrl || '',
-                            })
-                          }
-                          className="relative group w-full h-32 rounded-xl overflow-hidden border border-[#C6DCF7] dark:border-slate-600 bg-white block shadow-2xs"
-                        >
-                          <img
-                            src={form.aadhaarDocUrl}
-                            alt="Aadhaar Card preview"
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                          <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-slate-950/75 text-white text-[11px] font-bold inline-flex items-center gap-1">
-                            <Eye className="w-3 h-3" /> Tap to View
+                <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  {/* Styled Indian Aadhaar Card */}
+                  <div
+                    className={`rounded-2xl overflow-hidden bg-gradient-to-b from-[#F4F9FF] to-[#FFFFFF] dark:from-slate-800/90 dark:to-slate-900 border shadow-xs flex flex-col transition-colors ${
+                      aadhaarHasPhoto
+                        ? 'border-emerald-300 dark:border-emerald-700/70'
+                        : 'border-[#C8DFF9] dark:border-slate-700'
+                    }`}
+                  >
+                    <div className="h-1.5 bg-gradient-to-r from-[#FF9933] via-[#FFFFFF] to-[#138808]" />
+                    <div className="p-3.5 flex-1 flex flex-col gap-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-8 h-8 rounded-xl bg-[#E4F0FF] dark:bg-blue-950/70 text-[#0062E6] dark:text-sky-400 flex items-center justify-center shrink-0">
+                            <CreditCard className="w-4 h-4" />
                           </span>
-                        </button>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <label className="cursor-pointer inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-blue-50 dark:bg-slate-800 border border-[#C6DCF7] dark:border-slate-600 text-xs font-bold text-[#0062E6] dark:text-sky-300 hover:bg-blue-100">
-                            <Upload className="w-3.5 h-3.5" /> Replace
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-[#0F1F3D] dark:text-white truncate">
+                              Aadhaar Card
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                              12-digit UID
+                            </div>
+                          </div>
+                        </div>
+                        {renderDocStatus(
+                          aadhaarHasPhoto,
+                          Boolean(form.aadhaarNumber?.trim()),
+                          form.aadhaarDocUrl
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={14}
+                          placeholder="1234 5678 9012"
+                          value={form.aadhaarNumber || ''}
+                          onChange={(e) => {
+                            const formatted = formatAadhaarInput(e.target.value);
+                            const digitsChanged =
+                              normalizeAadhaarDigits(formatted) !==
+                              normalizeAadhaarDigits(form.aadhaarNumber || '');
+                            setForm({
+                              ...form,
+                              aadhaarNumber: formatted,
+                              ...(digitsChanged
+                                ? {
+                                    aadhaarVerified: false,
+                                    aadhaarVerifiedAt: '',
+                                    aadhaarVerificationMethod: '',
+                                  }
+                                : {}),
+                            });
+                          }}
+                          className="w-full px-3 py-2.5 min-h-[44px] text-sm font-mono font-bold tracking-wider tabular-nums border border-[#C6DCF7] dark:border-slate-600 rounded-xl bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:border-[#0062E6] focus:ring-2 focus:ring-blue-500/20 outline-none"
+                        />
+
+                        {(() => {
+                          const aadhaarDigits = normalizeAadhaarDigits(form.aadhaarNumber || '');
+                          const checksumValid =
+                            aadhaarDigits.length === 12 && isValidAadhaarNumber(aadhaarDigits);
+                          const checksumInvalid =
+                            aadhaarDigits.length === 12 && !checksumValid;
+                          return (
+                            <div className="space-y-1.5">
+                              {checksumValid && (
+                                <div className="flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    Valid Aadhaar checksum
+                                    {form.aadhaarVerified
+                                      ? ` · UIDAI Verified (${form.aadhaarVerificationMethod === 'uidai_xml' ? 'XML' : 'QR'})`
+                                      : ''}
+                                  </span>
+                                </div>
+                              )}
+                              {checksumInvalid && (
+                                <div className="flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Invalid Aadhaar number (checksum mismatch)</span>
+                                </div>
+                              )}
+                              {!checksumValid && !checksumInvalid && form.aadhaarVerified && (
+                                <div className="flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    UIDAI Verified ({form.aadhaarVerificationMethod === 'uidai_xml' ? 'e-KYC XML' : 'Official QR'})
+                                  </span>
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setAadhaarVerifyOpen(true)}
+                                className={`w-full min-h-[38px] px-3 py-1.5 rounded-xl border text-[11px] font-bold inline-flex items-center justify-center gap-1.5 transition ${
+                                  form.aadhaarVerified
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/70'
+                                    : 'bg-[#EEF5FF] dark:bg-slate-800 border-[#C6DCF7] dark:border-slate-600 text-[#0052CC] dark:text-sky-300 hover:bg-blue-100/80 dark:hover:bg-slate-700'
+                                }`}
+                              >
+                                {form.aadhaarVerified ? (
+                                  <>
+                                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                                    <span>UIDAI Verified · Re-verify</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <QrCode className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Verify via UIDAI QR / XML</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          );
+                        })()}
+                      </div>
+
+                      {form.aadhaarDocUrl ? (
+                        <div className="space-y-2 mt-auto">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDocPreview({
+                                title: 'Aadhaar Card',
+                                subtitle: form.aadhaarNumber || form.fullName,
+                                url: form.aadhaarDocUrl || '',
+                              })
+                            }
+                            className="relative group w-full h-32 rounded-xl overflow-hidden border border-emerald-300 dark:border-emerald-700 bg-white block shadow-2xs"
+                          >
+                            <img
+                              src={form.aadhaarDocUrl}
+                              alt="Aadhaar Card preview"
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-emerald-600/90 text-white text-[10px] font-bold inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" /> Saved
+                            </span>
+                            <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-slate-950/75 text-white text-[11px] font-bold inline-flex items-center gap-1">
+                              <Eye className="w-3 h-3" /> View
+                            </span>
+                          </button>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setScannerTarget({
+                                  field: 'aadhaarDocUrl',
+                                  label: 'Aadhaar Card',
+                                  hint: 'Align the 12-digit Aadhaar front side inside the guide frame',
+                                })
+                              }
+                              className="inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-[#0052CC] hover:bg-[#0041A3] text-white text-[11px] font-bold transition"
+                            >
+                              <ScanLine className="w-3.5 h-3.5" /> Rescan
+                            </button>
+                            <label className="cursor-pointer inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-blue-50 dark:bg-slate-800 border border-[#C6DCF7] dark:border-slate-600 text-[11px] font-bold text-[#0062E6] dark:text-sky-300 hover:bg-blue-100">
+                              <Upload className="w-3.5 h-3.5" /> File
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) =>
+                                  void handleDocumentUpload('aadhaarDocUrl', 'Aadhaar Card', e)
+                                }
+                                className="hidden"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setForm({ ...form, aadhaarDocUrl: '' })}
+                              className="inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-rose-50 dark:bg-rose-950/50 text-[11px] font-bold text-rose-600 dark:text-rose-300 hover:bg-rose-100"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" /> Clear
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mt-auto rounded-xl border border-dashed border-[#A8CCF5] dark:border-slate-600 bg-white/90 dark:bg-slate-950/50 p-3 flex flex-col gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setScannerTarget({
+                                field: 'aadhaarDocUrl',
+                                label: 'Aadhaar Card',
+                                hint: 'Align the 12-digit Aadhaar front side inside the guide frame',
+                              })
+                            }
+                            className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-[#0052CC] hover:bg-[#0041A3] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-2xs transition"
+                          >
+                            <Camera className="w-4 h-4" />
+                            <span>Scan with Camera</span>
+                          </button>
+                          <label className="cursor-pointer w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-blue-50/80 dark:bg-slate-800 border border-[#C6DCF7] dark:border-slate-600 hover:bg-blue-100/70 dark:hover:bg-slate-700 text-xs font-bold text-[#0052CC] dark:text-sky-300 inline-flex items-center justify-center gap-1.5 transition">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>Upload Image File</span>
                             <input
                               type="file"
                               accept="image/*"
@@ -2318,98 +2613,138 @@ export const EmployeesView: React.FC = () => {
                               className="hidden"
                             />
                           </label>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Styled Indian PAN Card */}
+                  <div
+                    className={`rounded-2xl overflow-hidden bg-gradient-to-b from-[#FFF9EB] to-[#FFFFFF] dark:from-slate-800/90 dark:to-slate-900 border shadow-xs flex flex-col transition-colors ${
+                      panHasPhoto
+                        ? 'border-emerald-300 dark:border-emerald-700/70'
+                        : 'border-[#F2D9A2] dark:border-slate-700'
+                    }`}
+                  >
+                    <div className="h-1.5 bg-gradient-to-r from-[#F59E0B] via-[#FBBF24] to-[#EA580C]" />
+                    <div className="p-3.5 flex-1 flex flex-col gap-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-8 h-8 rounded-xl bg-[#FEF0D1] dark:bg-amber-950/70 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
+                            <FileText className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-[#0F1F3D] dark:text-white truncate">
+                              PAN Card
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                              10-char Tax ID
+                            </div>
+                          </div>
+                        </div>
+                        {renderDocStatus(
+                          panHasPhoto,
+                          Boolean(form.panNumber?.trim()),
+                          form.panDocUrl
+                        )}
+                      </div>
+
+                      <input
+                        type="text"
+                        maxLength={10}
+                        placeholder="ABCDE1234F"
+                        value={form.panNumber || ''}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            panNumber: e.target.value
+                              .toUpperCase()
+                              .replace(/[^A-Z0-9]/g, '')
+                              .slice(0, 10),
+                          })
+                        }
+                        className="w-full px-3 py-2.5 min-h-[44px] text-sm font-mono font-bold uppercase tracking-wider border border-[#ECD39A] dark:border-slate-600 rounded-xl bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 outline-none"
+                      />
+
+                      {form.panDocUrl ? (
+                        <div className="space-y-2 mt-auto">
                           <button
                             type="button"
-                            onClick={() => setForm({ ...form, aadhaarDocUrl: '' })}
-                            className="inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-rose-50 dark:bg-rose-950/50 text-xs font-bold text-rose-600 dark:text-rose-300 hover:bg-rose-100"
+                            onClick={() =>
+                              setDocPreview({
+                                title: 'PAN Card',
+                                subtitle: form.panNumber || form.fullName,
+                                url: form.panDocUrl || '',
+                              })
+                            }
+                            className="relative group w-full h-32 rounded-xl overflow-hidden border border-emerald-300 dark:border-emerald-700 bg-white block shadow-2xs"
                           >
-                            <Trash2 className="w-3.5 h-3.5" /> Remove
+                            <img
+                              src={form.panDocUrl}
+                              alt="PAN Card preview"
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-emerald-600/90 text-white text-[10px] font-bold inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" /> Saved
+                            </span>
+                            <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-slate-950/75 text-white text-[11px] font-bold inline-flex items-center gap-1">
+                              <Eye className="w-3 h-3" /> View
+                            </span>
                           </button>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setScannerTarget({
+                                  field: 'panDocUrl',
+                                  label: 'PAN Card',
+                                  hint: 'Align the Income Tax PAN card inside the guide frame',
+                                })
+                              }
+                              className="inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold transition"
+                            >
+                              <ScanLine className="w-3.5 h-3.5" /> Rescan
+                            </button>
+                            <label className="cursor-pointer inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-amber-50 dark:bg-slate-800 border border-[#ECD39A] dark:border-slate-600 text-[11px] font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100">
+                              <Upload className="w-3.5 h-3.5" /> File
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) =>
+                                  void handleDocumentUpload('panDocUrl', 'PAN Card', e)
+                                }
+                                className="hidden"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setForm({ ...form, panDocUrl: '' })}
+                              className="inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-rose-50 dark:bg-rose-950/50 text-[11px] font-bold text-rose-600 dark:text-rose-300 hover:bg-rose-100"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" /> Clear
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ) : (
-                      <label className="cursor-pointer mt-auto min-h-[104px] rounded-xl border-2 border-dashed border-[#A8CCF5] dark:border-slate-600 bg-white/90 dark:bg-slate-950/50 hover:bg-blue-50/70 dark:hover:bg-slate-800 flex flex-col items-center justify-center gap-1.5 p-3 text-center transition">
-                        <span className="w-9 h-9 rounded-full bg-[#E6F1FF] dark:bg-blue-950 text-[#0062E6] dark:text-sky-400 flex items-center justify-center">
-                          <Camera className="w-4.5 h-4.5" />
-                        </span>
-                        <span className="text-xs font-extrabold text-[#0062E6] dark:text-sky-300">
-                          Upload Aadhaar Photo
-                        </span>
-                        <span className="text-[10px] text-slate-400">Camera or Gallery · Optional</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={(e) =>
-                            void handleDocumentUpload('aadhaarDocUrl', 'Aadhaar Card', e)
-                          }
-                          className="hidden"
-                        />
-                      </label>
-                    )}
-                  </div>
-                </div>
-
-                {/* Styled Indian PAN Card */}
-                <div className="rounded-2xl overflow-hidden bg-gradient-to-b from-[#FFF9EB] to-[#FFFFFF] dark:from-slate-800/90 dark:to-slate-900 border border-[#F2D9A2] dark:border-slate-700 shadow-xs flex flex-col">
-                  <div className="h-1.5 bg-gradient-to-r from-[#F59E0B] via-[#FBBF24] to-[#EA580C]" />
-                  <div className="p-3.5 flex-1 flex flex-col gap-3">
-                    <div className="flex items-center gap-2">
-                      <span className="w-8 h-8 rounded-xl bg-[#FEF0D1] dark:bg-amber-950/70 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
-                        <FileText className="w-4 h-4" />
-                      </span>
-                      <div>
-                        <div className="text-xs font-extrabold text-[#0F1F3D] dark:text-white">
-                          PAN Card
-                        </div>
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                          10-char Tax ID · Optional
-                        </div>
-                      </div>
-                    </div>
-
-                    <input
-                      type="text"
-                      maxLength={10}
-                      placeholder="ABCDE1234F"
-                      value={form.panNumber || ''}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          panNumber: e.target.value
-                            .toUpperCase()
-                            .replace(/[^A-Z0-9]/g, '')
-                            .slice(0, 10),
-                        })
-                      }
-                      className="w-full px-3 py-2.5 min-h-[44px] text-sm font-mono font-bold uppercase tracking-wider border border-[#ECD39A] dark:border-slate-600 rounded-xl bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 outline-none"
-                    />
-
-                    {form.panDocUrl ? (
-                      <div className="space-y-2 mt-auto">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDocPreview({
-                              title: 'PAN Card',
-                              subtitle: form.panNumber || form.fullName,
-                              url: form.panDocUrl || '',
-                            })
-                          }
-                          className="relative group w-full h-32 rounded-xl overflow-hidden border border-[#ECD39A] dark:border-slate-600 bg-white block shadow-2xs"
-                        >
-                          <img
-                            src={form.panDocUrl}
-                            alt="PAN Card preview"
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                          <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-slate-950/75 text-white text-[11px] font-bold inline-flex items-center gap-1">
-                            <Eye className="w-3 h-3" /> Tap to View
-                          </span>
-                        </button>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <label className="cursor-pointer inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-amber-50 dark:bg-slate-800 border border-[#ECD39A] dark:border-slate-600 text-xs font-bold text-amber-800 dark:text-amber-300 hover:bg-amber-100">
-                            <Upload className="w-3.5 h-3.5" /> Replace
+                      ) : (
+                        <div className="mt-auto rounded-xl border border-dashed border-[#E8C57B] dark:border-slate-600 bg-white/90 dark:bg-slate-950/50 p-3 flex flex-col gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setScannerTarget({
+                                field: 'panDocUrl',
+                                label: 'PAN Card',
+                                hint: 'Align the Income Tax PAN card inside the guide frame',
+                              })
+                            }
+                            className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-2xs transition"
+                          >
+                            <Camera className="w-4 h-4" />
+                            <span>Scan with Camera</span>
+                          </button>
+                          <label className="cursor-pointer w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-50/80 dark:bg-slate-800 border border-[#ECD39A] dark:border-slate-600 hover:bg-amber-100/70 dark:hover:bg-slate-700 text-xs font-bold text-amber-800 dark:text-amber-300 inline-flex items-center justify-center gap-1.5 transition">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>Upload Image File</span>
                             <input
                               type="file"
                               accept="image/*"
@@ -2419,112 +2754,156 @@ export const EmployeesView: React.FC = () => {
                               className="hidden"
                             />
                           </label>
-                          <button
-                            type="button"
-                            onClick={() => setForm({ ...form, panDocUrl: '' })}
-                            className="inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-rose-50 dark:bg-rose-950/50 text-xs font-bold text-rose-600 dark:text-rose-300 hover:bg-rose-100"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" /> Remove
-                          </button>
                         </div>
-                      </div>
-                    ) : (
-                      <label className="cursor-pointer mt-auto min-h-[104px] rounded-xl border-2 border-dashed border-[#E8C57B] dark:border-slate-600 bg-white/90 dark:bg-slate-950/50 hover:bg-amber-50/70 dark:hover:bg-slate-800 flex flex-col items-center justify-center gap-1.5 p-3 text-center transition">
-                        <span className="w-9 h-9 rounded-full bg-[#FEF0D1] dark:bg-amber-950 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-                          <Camera className="w-4.5 h-4.5" />
-                        </span>
-                        <span className="text-xs font-extrabold text-amber-800 dark:text-amber-300">
-                          Upload PAN Photo
-                        </span>
-                        <span className="text-[10px] text-slate-400">Camera or Gallery · Optional</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={(e) =>
-                            void handleDocumentUpload('panDocUrl', 'PAN Card', e)
-                          }
-                          className="hidden"
-                        />
-                      </label>
-                    )}
-                  </div>
-                </div>
-
-                {/* Styled Indian Driving Licence Card */}
-                <div className="rounded-2xl overflow-hidden bg-gradient-to-b from-[#EEFDFA] to-[#FFFFFF] dark:from-slate-800/90 dark:to-slate-900 border border-[#B5E8DF] dark:border-slate-700 shadow-xs flex flex-col">
-                  <div className="h-1.5 bg-gradient-to-r from-[#0D9488] via-[#14B8A6] to-[#059669]" />
-                  <div className="p-3.5 flex-1 flex flex-col gap-3">
-                    <div className="flex items-center gap-2">
-                      <span className="w-8 h-8 rounded-xl bg-[#D8F9F2] dark:bg-teal-950/70 text-teal-700 dark:text-teal-400 flex items-center justify-center shrink-0">
-                        <Car className="w-4 h-4" />
-                      </span>
-                      <div>
-                        <div className="text-xs font-extrabold text-[#0F1F3D] dark:text-white">
-                          Driving Licence
-                        </div>
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                          Driver / Delivery ID · Optional
-                        </div>
-                      </div>
+                      )}
                     </div>
+                  </div>
 
-                    <input
-                      type="text"
-                      maxLength={30}
-                      placeholder="DL-0420220012345"
-                      value={form.drivingLicenseNumber || ''}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          drivingLicenseNumber: e.target.value.toUpperCase().slice(0, 30),
-                        })
-                      }
-                      className="w-full px-3 py-2.5 min-h-[44px] text-sm font-mono font-bold uppercase tracking-wide border border-[#A5E0D6] dark:border-slate-600 rounded-xl bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:border-teal-600 focus:ring-2 focus:ring-teal-500/20 outline-none"
-                    />
+                  {/* Styled Indian Driving Licence Card */}
+                  <div
+                    className={`rounded-2xl overflow-hidden bg-gradient-to-b from-[#EEFDFA] to-[#FFFFFF] dark:from-slate-800/90 dark:to-slate-900 border shadow-xs flex flex-col transition-colors ${
+                      dlHasPhoto
+                        ? 'border-emerald-300 dark:border-emerald-700/70'
+                        : 'border-[#B5E8DF] dark:border-slate-700'
+                    }`}
+                  >
+                    <div className="h-1.5 bg-gradient-to-r from-[#0D9488] via-[#14B8A6] to-[#059669]" />
+                    <div className="p-3.5 flex-1 flex flex-col gap-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-8 h-8 rounded-xl bg-[#D8F9F2] dark:bg-teal-950/70 text-teal-700 dark:text-teal-400 flex items-center justify-center shrink-0">
+                            <Car className="w-4 h-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-[#0F1F3D] dark:text-white truncate">
+                              Driving Licence
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                              Driver / Delivery ID
+                            </div>
+                          </div>
+                        </div>
+                        {renderDocStatus(
+                          dlHasPhoto,
+                          Boolean(form.drivingLicenseNumber?.trim()),
+                          form.drivingLicenseDocUrl
+                        )}
+                      </div>
 
-                    <div>
-                      <label className="block text-[11px] font-bold text-teal-900 dark:text-teal-200 mb-1">
-                        Licence Expiry Date (30-Day Renewal Radar)
-                      </label>
                       <input
-                        type="date"
-                        value={form.drivingLicenseExpiry || ''}
+                        type="text"
+                        maxLength={30}
+                        placeholder="DL-0420220012345"
+                        value={form.drivingLicenseNumber || ''}
                         onChange={(e) =>
                           setForm({
                             ...form,
-                            drivingLicenseExpiry: e.target.value.slice(0, 15),
+                            drivingLicenseNumber: e.target.value.toUpperCase().slice(0, 30),
                           })
                         }
-                        className="w-full px-3 py-2 min-h-[40px] text-xs font-mono font-bold border border-[#A5E0D6] dark:border-slate-600 rounded-xl bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:border-teal-600 focus:ring-2 focus:ring-teal-500/20 outline-none"
+                        className="w-full px-3 py-2.5 min-h-[44px] text-sm font-mono font-bold uppercase tracking-wide border border-[#A5E0D6] dark:border-slate-600 rounded-xl bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:border-teal-600 focus:ring-2 focus:ring-teal-500/20 outline-none"
                       />
-                    </div>
 
-                    {form.drivingLicenseDocUrl ? (
-                      <div className="space-y-2 mt-auto">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDocPreview({
-                              title: 'Driving Licence',
-                              subtitle: form.drivingLicenseNumber || form.fullName,
-                              url: form.drivingLicenseDocUrl || '',
+                      <div>
+                        <label className="block text-[11px] font-bold text-teal-900 dark:text-teal-200 mb-1">
+                          Licence Expiry Date (30-Day Renewal Radar)
+                        </label>
+                        <input
+                          type="date"
+                          value={form.drivingLicenseExpiry || ''}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              drivingLicenseExpiry: e.target.value.slice(0, 15),
                             })
                           }
-                          className="relative group w-full h-32 rounded-xl overflow-hidden border border-[#A5E0D6] dark:border-slate-600 bg-white block shadow-2xs"
-                        >
-                          <img
-                            src={form.drivingLicenseDocUrl}
-                            alt="Driving Licence preview"
-                            className="w-full h-full object-cover"
-                            referrerPolicy="no-referrer"
-                          />
-                          <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-slate-950/75 text-white text-[11px] font-bold inline-flex items-center gap-1">
-                            <Eye className="w-3 h-3" /> Tap to View
-                          </span>
-                        </button>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <label className="cursor-pointer inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-teal-50 dark:bg-slate-800 border border-[#A5E0D6] dark:border-slate-600 text-xs font-bold text-teal-800 dark:text-teal-300 hover:bg-teal-100">
-                            <Upload className="w-3.5 h-3.5" /> Replace
+                          className="w-full px-3 py-2 min-h-[40px] text-xs font-mono font-bold border border-[#A5E0D6] dark:border-slate-600 rounded-xl bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:border-teal-600 focus:ring-2 focus:ring-teal-500/20 outline-none"
+                        />
+                      </div>
+
+                      {form.drivingLicenseDocUrl ? (
+                        <div className="space-y-2 mt-auto">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDocPreview({
+                                title: 'Driving Licence',
+                                subtitle: form.drivingLicenseNumber || form.fullName,
+                                url: form.drivingLicenseDocUrl || '',
+                              })
+                            }
+                            className="relative group w-full h-32 rounded-xl overflow-hidden border border-emerald-300 dark:border-emerald-700 bg-white block shadow-2xs"
+                          >
+                            <img
+                              src={form.drivingLicenseDocUrl}
+                              alt="Driving Licence preview"
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                            <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-emerald-600/90 text-white text-[10px] font-bold inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" /> Saved
+                            </span>
+                            <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-slate-950/75 text-white text-[11px] font-bold inline-flex items-center gap-1">
+                              <Eye className="w-3 h-3" /> View
+                            </span>
+                          </button>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setScannerTarget({
+                                  field: 'drivingLicenseDocUrl',
+                                  label: 'Driving Licence',
+                                  hint: 'Align the Driving Licence card inside the guide frame',
+                                })
+                              }
+                              className="inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold transition"
+                            >
+                              <ScanLine className="w-3.5 h-3.5" /> Rescan
+                            </button>
+                            <label className="cursor-pointer inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-teal-50 dark:bg-slate-800 border border-[#A5E0D6] dark:border-slate-600 text-[11px] font-bold text-teal-800 dark:text-teal-300 hover:bg-teal-100">
+                              <Upload className="w-3.5 h-3.5" /> File
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) =>
+                                  void handleDocumentUpload(
+                                    'drivingLicenseDocUrl',
+                                    'Driving Licence',
+                                    e
+                                  )
+                                }
+                                className="hidden"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setForm({ ...form, drivingLicenseDocUrl: '' })}
+                              className="inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-rose-50 dark:bg-rose-950/50 text-[11px] font-bold text-rose-600 dark:text-rose-300 hover:bg-rose-100"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" /> Clear
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mt-auto rounded-xl border border-dashed border-[#8DDAD0] dark:border-slate-600 bg-white/90 dark:bg-slate-950/50 p-3 flex flex-col gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setScannerTarget({
+                                field: 'drivingLicenseDocUrl',
+                                label: 'Driving Licence',
+                                hint: 'Align the Driving Licence card inside the guide frame',
+                              })
+                            }
+                            className="w-full min-h-[42px] px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-2xs transition"
+                          >
+                            <Camera className="w-4 h-4" />
+                            <span>Scan with Camera</span>
+                          </button>
+                          <label className="cursor-pointer w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-teal-50/80 dark:bg-slate-800 border border-[#A5E0D6] dark:border-slate-600 hover:bg-teal-100/70 dark:hover:bg-slate-700 text-xs font-bold text-teal-800 dark:text-teal-300 inline-flex items-center justify-center gap-1.5 transition">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>Upload Image File</span>
                             <input
                               type="file"
                               accept="image/*"
@@ -2538,43 +2917,14 @@ export const EmployeesView: React.FC = () => {
                               className="hidden"
                             />
                           </label>
-                          <button
-                            type="button"
-                            onClick={() => setForm({ ...form, drivingLicenseDocUrl: '' })}
-                            className="inline-flex items-center justify-center gap-1 min-h-[38px] rounded-xl bg-rose-50 dark:bg-rose-950/50 text-xs font-bold text-rose-600 dark:text-rose-300 hover:bg-rose-100"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" /> Remove
-                          </button>
                         </div>
-                      </div>
-                    ) : (
-                      <label className="cursor-pointer mt-auto min-h-[104px] rounded-xl border-2 border-dashed border-[#8DDAD0] dark:border-slate-600 bg-white/90 dark:bg-slate-950/50 hover:bg-teal-50/70 dark:hover:bg-slate-800 flex flex-col items-center justify-center gap-1.5 p-3 text-center transition">
-                        <span className="w-9 h-9 rounded-full bg-[#D8F9F2] dark:bg-teal-950 text-teal-600 dark:text-teal-400 flex items-center justify-center">
-                          <Camera className="w-4.5 h-4.5" />
-                        </span>
-                        <span className="text-xs font-extrabold text-teal-800 dark:text-teal-300">
-                          Upload Licence Photo
-                        </span>
-                        <span className="text-[10px] text-slate-400">Camera or Gallery · Optional</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={(e) =>
-                            void handleDocumentUpload(
-                              'drivingLicenseDocUrl',
-                              'Driving Licence',
-                              e
-                            )
-                          }
-                          className="hidden"
-                        />
-                      </label>
-                    )}
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* TAB 4: BANK, UPI & EMERGENCY CONTACT */}
           {regTab === 'bank' && (
@@ -4472,17 +4822,36 @@ export const EmployeesView: React.FC = () => {
                       key={docItem.label}
                       className={`p-3.5 rounded-2xl border space-y-2.5 ${docItem.tone}`}
                     >
-                      <div className="flex items-center gap-2">
-                        <Icon className={`w-4 h-4 shrink-0 ${docItem.iconColor}`} />
-                        <span className="font-bold text-slate-900 dark:text-white">
-                          {docItem.label}
-                        </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Icon className={`w-4 h-4 shrink-0 ${docItem.iconColor}`} />
+                          <span className="font-bold text-slate-900 dark:text-white truncate">
+                            {docItem.label}
+                          </span>
+                        </div>
+                        {docItem.label === 'Aadhaar Card' && selectedProfile.aadhaarVerified && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>UIDAI Verified</span>
+                          </span>
+                        )}
                       </div>
-                      <div className="font-mono font-bold text-slate-800 dark:text-slate-100 break-all">
+                      <div className="font-mono font-bold tabular-nums text-slate-800 dark:text-slate-100 break-all">
                         {docItem.number || (
                           <span className="font-sans font-normal text-slate-400">Not added</span>
                         )}
                       </div>
+                      {docItem.label === 'Aadhaar Card' && selectedProfile.aadhaarVerified && (
+                        <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                          Verified via{' '}
+                          {selectedProfile.aadhaarVerificationMethod === 'uidai_xml'
+                            ? 'UIDAI e-KYC XML'
+                            : 'UIDAI Official QR'}
+                          {selectedProfile.aadhaarVerifiedAt
+                            ? ` on ${formatDateDDMMYYYY(selectedProfile.aadhaarVerifiedAt)}`
+                            : ''}
+                        </div>
+                      )}
                       {docItem.label === 'Driving Licence' && selectedProfile.drivingLicenseExpiry && (() => {
                         const daysLeft = diffDaysISO(todayISO, selectedProfile.drivingLicenseExpiry.slice(0, 10));
                         const tone =
