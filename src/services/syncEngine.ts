@@ -741,6 +741,179 @@ export async function clearAttendanceAndSalaryRecords(
   return { localCleared, cloudCleared, cloudFailed };
 }
 
+export interface ClearSelectedPayrollOptions {
+  payrollIds: string[];
+  paymentIds: string[];
+  advanceIds?: string[];
+}
+
+export async function clearSelectedPayrollRecords(
+  isSuperAdmin: boolean,
+  options: ClearSelectedPayrollOptions
+): Promise<ClearAttendanceSalaryResult & { affectedEmployeeIds: string[] }> {
+  const uniquePaymentIds = Array.from(new Set(options.paymentIds.filter(Boolean)));
+  const uniquePayrollIds = Array.from(new Set(options.payrollIds.filter(Boolean)));
+  const uniqueAdvanceIds = Array.from(new Set((options.advanceIds || []).filter(Boolean)));
+
+  const affectedEmployeeIds = new Set<string>();
+  const payrollIdSet = new Set(uniquePayrollIds);
+  const paymentIdSet = new Set(uniquePaymentIds);
+
+  // Inspect records before deleting so we know affected employees and parent payrolls needing status updates
+  const [existingPayments, existingPayrolls, existingAdvances] = await Promise.all([
+    uniquePaymentIds.length ? localDb.salaryPayments.bulkGet(uniquePaymentIds) : Promise.resolve([]),
+    uniquePayrollIds.length ? localDb.payrolls.bulkGet(uniquePayrollIds) : Promise.resolve([]),
+    uniqueAdvanceIds.length ? localDb.advances.bulkGet(uniqueAdvanceIds) : Promise.resolve([]),
+  ]);
+
+  const parentPayrollIdsToRefresh = new Set<string>();
+  for (const pm of existingPayments) {
+    if (!pm) continue;
+    affectedEmployeeIds.add(pm.employeeId);
+    if (pm.payrollId && !payrollIdSet.has(pm.payrollId)) {
+      parentPayrollIdsToRefresh.add(pm.payrollId);
+    }
+  }
+  for (const pr of existingPayrolls) {
+    if (!pr) continue;
+    affectedEmployeeIds.add(pr.employeeId);
+  }
+  for (const adv of existingAdvances) {
+    if (!adv) continue;
+    affectedEmployeeIds.add(adv.employeeId);
+  }
+
+  // Delete dependent salaryPayments before payrolls, then advances
+  const allBatches: Array<{ col: SyncCollectionName; ids: string[] }> = [
+    { col: 'salaryPayments', ids: uniquePaymentIds },
+    { col: 'payrolls', ids: uniquePayrollIds },
+    { col: 'advances', ids: uniqueAdvanceIds },
+  ];
+  const batches = allBatches.filter((b) => b.ids.length > 0);
+
+  if (batches.length === 0) {
+    return { localCleared: 0, cloudCleared: 0, cloudFailed: 0, affectedEmployeeIds: [] };
+  }
+
+  let localCleared = 0;
+  let cloudCleared = 0;
+  let cloudFailed = 0;
+
+  const canDirectDeleteCloud =
+    isSuperAdmin && navigator.onLine && Boolean(auth.currentUser?.emailVerified);
+
+  const [allQueued, allConflicts] = await Promise.all([
+    localDb.syncQueue.toArray(),
+    localDb.syncConflicts.toArray(),
+  ]);
+
+  for (const { col, ids } of batches) {
+    const idSet = new Set(ids);
+    localCleared += ids.length;
+
+    const queueIds = allQueued
+      .filter((q) => q.collection === col && idSet.has(q.docId))
+      .map((q) => q.id);
+    const conflictIds = allConflicts
+      .filter((c) => c.collection === col && idSet.has(c.docId))
+      .map((c) => c.id);
+
+    await Promise.all([
+      COLLECTION_TABLE_MAP[col]().bulkDelete(ids),
+      queueIds.length ? localDb.syncQueue.bulkDelete(queueIds) : Promise.resolve(),
+      conflictIds.length ? localDb.syncConflicts.bulkDelete(conflictIds) : Promise.resolve(),
+    ]);
+
+    if (canDirectDeleteCloud) {
+      for (let i = 0; i < ids.length; i += 20) {
+        const chunk = ids.slice(i, i + 20);
+        await Promise.all(
+          chunk.map(async (docId) => {
+            try {
+              await deleteDoc(doc(db, col, docId));
+              cloudCleared++;
+            } catch (err) {
+              cloudFailed++;
+              handleFirestoreError(err, OperationType.DELETE, `${col}/${docId}`, false);
+              await enqueueMutation({
+                collection: col,
+                docId,
+                operation: 'delete',
+                payload: null,
+                baseClientUpdatedAt: Date.now(),
+              });
+            }
+          })
+        );
+      }
+    } else if (isSuperAdmin) {
+      // Offline: queue deletions so cloud stays in sync when reconnected
+      for (const docId of ids) {
+        await enqueueMutation({
+          collection: col,
+          docId,
+          operation: 'delete',
+          payload: null,
+          baseClientUpdatedAt: Date.now(),
+        });
+      }
+    }
+  }
+
+  // Recompute status of any surviving parent payrolls whose payment(s) were selectively cleared
+  if (parentPayrollIdsToRefresh.size > 0) {
+    const remainingPayments = await localDb.salaryPayments.toArray();
+    const now = Date.now();
+    for (const parentId of parentPayrollIdsToRefresh) {
+      const parent = await localDb.payrolls.get(parentId);
+      if (!parent) continue;
+      const activeForParent = remainingPayments
+        .filter(
+          (pm) =>
+            pm.payrollId === parentId &&
+            !paymentIdSet.has(pm.id) &&
+            pm.status !== 'reversed'
+        )
+        .sort((a, b) => (a.clientUpdatedAt || 0) - (b.clientUpdatedAt || 0));
+
+      const totalPaid = Math.round(activeForParent.reduce((s, pm) => s + pm.amountPaid, 0) * 100) / 100;
+      const approvedNet = Math.max(0, Math.round((parent.netSalary || 0) * 100) / 100);
+      const lastPayment = activeForParent[activeForParent.length - 1];
+
+      const nextStatus =
+        approvedNet > 0 && totalPaid >= approvedNet
+          ? 'paid'
+          : totalPaid > 0
+          ? 'partially_paid'
+          : parent.status === 'paid' || parent.status === 'partially_paid'
+          ? 'payment_pending'
+          : parent.status;
+
+      const updatedParent = {
+        ...parent,
+        status: nextStatus,
+        paymentDate: lastPayment?.paymentDate || '',
+        paymentMethod: lastPayment?.paymentMethod || '',
+        transactionRef: lastPayment?.transactionRef || '',
+        clientUpdatedAt: now,
+      };
+      await saveLocalAndQueue(
+        'payrolls',
+        parent.id,
+        updatedParent as unknown as Record<string, unknown>,
+        parent.clientUpdatedAt || 0
+      );
+    }
+  }
+
+  return {
+    localCleared,
+    cloudCleared,
+    cloudFailed,
+    affectedEmployeeIds: Array.from(affectedEmployeeIds),
+  };
+}
+
 // Wipe all operational employee/attendance/leave/advance/payroll data (Super Admin explicit reset)
 export async function clearAllOperationalData(isSuperAdmin: boolean): Promise<void> {
   const operationalCollections: SyncCollectionName[] = [

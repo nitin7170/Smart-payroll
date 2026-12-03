@@ -5,6 +5,7 @@ import {
   ArrowLeftRight,
   Calendar,
   CalendarCheck2,
+  CalendarDays,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -26,7 +27,10 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { IndividualAttendanceModal } from './attendance/IndividualAttendanceModal';
+import {
+  IndividualAttendanceModal,
+  type IndividualAttendanceMode,
+} from './attendance/IndividualAttendanceModal';
 import { MobilePunchPanel } from './attendance/MobilePunchPanel';
 import {
   GpsAttendancePanel,
@@ -157,6 +161,7 @@ export const AttendanceView: React.FC = () => {
   const [individualModal, setIndividualModal] = useState<{
     open: boolean;
     employee?: Employee;
+    mode?: IndividualAttendanceMode;
   }>({ open: false });
 
   // Respond to deep-link navigation intents from Dashboard Quick Actions & Calendar
@@ -1127,20 +1132,28 @@ export const AttendanceView: React.FC = () => {
             })}
           </div>
 
-          {/* 4. Two Prominent Full-Width Pill CTA Buttons */}
-          <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+          {/* 4. Prominent Action Buttons: Mark Individual, Full Month / Days, Mark Remaining Present */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <button
               type="button"
-              onClick={() => setIndividualModal({ open: true })}
-              className="inline-flex items-center justify-center gap-2 px-3.5 sm:px-5 py-3 min-h-[46px] rounded-full bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white text-xs sm:text-sm font-bold shadow-[0_6px_16px_rgba(0,98,230,0.32)] hover:opacity-95 active:scale-[0.98] transition-all"
+              onClick={() => setIndividualModal({ open: true, mode: 'single' })}
+              className="inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-3 min-h-[46px] rounded-full bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white text-xs sm:text-sm font-bold shadow-[0_6px_16px_rgba(0,98,230,0.32)] hover:opacity-95 active:scale-[0.98] transition-all"
             >
               <UserPlus className="w-4 h-4 shrink-0" />
               <span className="truncate">Mark Individual</span>
             </button>
             <button
               type="button"
+              onClick={() => setIndividualModal({ open: true, mode: 'full_month' })}
+              className="inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-3 min-h-[46px] rounded-full bg-white dark:bg-slate-900 border border-[#C6DCF7] dark:border-slate-700 text-[#0052CC] dark:text-sky-300 text-xs sm:text-sm font-bold shadow-2xs hover:bg-blue-50/70 dark:hover:bg-slate-800 active:scale-[0.98] transition-all"
+            >
+              <CalendarDays className="w-4 h-4 shrink-0" />
+              <span className="truncate">Mark Full Month / Days</span>
+            </button>
+            <button
+              type="button"
               onClick={handleRequestBulkPresent}
-              className="inline-flex items-center justify-center gap-2 px-3.5 sm:px-5 py-3 min-h-[46px] rounded-full bg-gradient-to-r from-[#22B55A] to-[#139642] text-white text-xs sm:text-sm font-bold shadow-[0_6px_16px_rgba(20,150,66,0.28)] hover:opacity-95 active:scale-[0.98] transition-all"
+              className="inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-3 min-h-[46px] rounded-full bg-gradient-to-r from-[#22B55A] to-[#139642] text-white text-xs sm:text-sm font-bold shadow-[0_6px_16px_rgba(20,150,66,0.28)] hover:opacity-95 active:scale-[0.98] transition-all"
             >
               <Check className="w-4 h-4 shrink-0" strokeWidth={2.8} />
               <span className="truncate">Mark Remaining Present</span>
@@ -1743,11 +1756,12 @@ export const AttendanceView: React.FC = () => {
         />
       )}
 
-      {/* Individual Employee Attendance Marking Modal */}
+      {/* Individual / Full-Month / Multi-Day Attendance Marking Modal */}
       {individualModal.open && canManage && (
         <IndividualAttendanceModal
           initialEmployee={individualModal.employee}
           initialDate={selectedDate}
+          initialMode={individualModal.mode || 'single'}
           onClose={() => setIndividualModal({ open: false })}
         />
       )}

@@ -81,6 +81,7 @@ import { PayslipCustomizationModal } from './payroll/PayslipCustomizationModal';
 import { SalaryTemplatesScreen } from './payroll/SalaryTemplatesScreen';
 import { NetSalaryCalculatorModal } from './payroll/NetSalaryCalculatorModal';
 import { BonusIncrementPlannerScreen } from './payroll/BonusIncrementPlannerScreen';
+import { ClearPayrollModal } from './payroll/ClearPayrollModal';
 
 type OverviewTab = 'overview' | 'generate' | 'pending' | 'approved' | 'paid';
 type PayrollScreen = 'overview' | 'detail' | 'tools' | 'history' | 'templates' | 'bonus_planner';
@@ -187,7 +188,7 @@ export const PayrollView: React.FC = () => {
     deletePayroll,
     saveEmployee,
     saveSettings,
-    clearAttendanceAndSalaryEntries,
+    clearSelectedPayrollEntries,
     getAdminEmailsList,
   } = useApp();
 
@@ -201,8 +202,6 @@ export const PayrollView: React.FC = () => {
   const todayISO = getTodayISO();
 
   const [clearPayrollModalOpen, setClearPayrollModalOpen] = useState(false);
-  const [clearPayrollIncludeAdvances, setClearPayrollIncludeAdvances] = useState(false);
-  const [clearingAllPayroll, setClearingAllPayroll] = useState(false);
   const [payslipSetupOpen, setPayslipSetupOpen] = useState(false);
   const [netCalcOpen, setNetCalcOpen] = useState(false);
 
@@ -333,6 +332,7 @@ export const PayrollView: React.FC = () => {
           attendanceRecords: attendance,
           approvedLeaves: leaves,
           activeAdvances: advances,
+          existingPayrolls: payrolls,
           settings,
           referenceDateISO: todayISO,
           adminEmails: [],
@@ -350,7 +350,7 @@ export const PayrollView: React.FC = () => {
         attendanceCount: sched.attendanceCountInSelected,
       };
     });
-  }, [employeeSchedules, attendance, leaves, advances, settings, todayISO]);
+  }, [employeeSchedules, attendance, leaves, advances, payrolls, settings, todayISO]);
 
   // Build statement rows for historical/all payroll records
   const statementRows = useMemo<DisplayPayrollRow[]>(() => {
@@ -561,6 +561,8 @@ export const PayrollView: React.FC = () => {
       attendanceRecords: attendance,
       approvedLeaves: leaves,
       activeAdvances: advances,
+      existingPayrolls: payrolls,
+      excludePayrollId: record?.id,
       settings,
       allowances: record?.allowances ?? 0,
       bonus: record?.bonus ?? 0,
@@ -786,6 +788,7 @@ export const PayrollView: React.FC = () => {
       attendanceRecords: attendance,
       approvedLeaves: leaves,
       activeAdvances: advances,
+      existingPayrolls: payrolls,
       settings,
       preserveAdvanceOverride: false,
       adminEmails: getAdminEmailsList(),
@@ -796,12 +799,17 @@ export const PayrollView: React.FC = () => {
   };
 
   const handleRecalculateAllDrafts = async () => {
-    const drafts = payrolls.filter((p) => isPayrollEditableStatus(p.status));
+    const drafts = payrolls
+      .filter((p) => isPayrollEditableStatus(p.status))
+      .sort((a, b) =>
+        (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
+      );
     if (drafts.length === 0) {
       notify('No draft or under-review payroll statements to recalculate.', 'info');
       return;
     }
     const adminEmails = getAdminEmailsList();
+    const workingPayrolls = [...payrolls];
     let updatedCount = 0;
     for (const draft of drafts) {
       const emp = employees.find((e) => e.id === draft.employeeId);
@@ -812,10 +820,13 @@ export const PayrollView: React.FC = () => {
         attendanceRecords: attendance,
         approvedLeaves: leaves,
         activeAdvances: advances,
+        existingPayrolls: workingPayrolls,
         settings,
         preserveAdvanceOverride: false,
         adminEmails,
       });
+      const idx = workingPayrolls.findIndex((p) => p.id === fresh.id);
+      if (idx >= 0) workingPayrolls[idx] = fresh;
       await savePayroll(fresh, false);
       updatedCount++;
     }
@@ -3451,19 +3462,15 @@ export const PayrollView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          {isSuperAdmin && (payrolls.length > 0 || salaryPayments.length > 0) && (
+          {isSuperAdmin && (payrolls.length > 0 || salaryPayments.length > 0 || advances.length > 0) && (
             <button
               type="button"
-              onClick={() => {
-                setClearPayrollIncludeAdvances(false);
-                setClearPayrollModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1 px-3 py-2 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold shadow-2xs hover:bg-rose-100 dark:hover:bg-rose-950 transition"
-              title="Clear all payroll statements and salary payment entries"
+              onClick={() => setClearPayrollModalOpen(true)}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold shadow-2xs hover:bg-rose-100 dark:hover:bg-rose-950 transition whitespace-nowrap"
+              title="Select and clear specific payroll statements, salary payments, or advances"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Clear All</span>
-              <span className="sm:hidden">Clear</span>
+              <span>Clear</span>
             </button>
           )}
           <button
@@ -3902,121 +3909,19 @@ export const PayrollView: React.FC = () => {
         />
       )}
 
-      {/* Clear All Payroll Entries Confirmation Modal (portaled above header/nav) */}
-      {clearPayrollModalOpen &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[90] bg-slate-950/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 sm:p-4"
-            onClick={() => !clearingAllPayroll && setClearPayrollModalOpen(false)}
-          >
-            <div
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-md w-full overflow-hidden shadow-2xl"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="bg-gradient-to-r from-rose-600 to-red-600 px-5 py-4 flex items-center justify-between gap-3 text-white">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
-                    <Trash2 className="w-4.5 h-4.5" />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="font-display font-extrabold text-sm sm:text-base truncate">
-                      Clear All Payroll Entries?
-                    </h3>
-                    <p className="text-[11px] text-rose-100 truncate">
-                      Employees &amp; attendance stay untouched
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={clearingAllPayroll}
-                  onClick={() => setClearPayrollModalOpen(false)}
-                  aria-label="Close"
-                  className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center shrink-0"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="p-5 space-y-4 text-xs">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Payroll Statements
-                    </div>
-                    <div className="font-mono font-extrabold text-lg text-slate-900 dark:text-white tabular-nums mt-0.5">
-                      {payrolls.length}
-                    </div>
-                  </div>
-                  <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3">
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Salary Payments
-                    </div>
-                    <div className="font-mono font-extrabold text-lg text-slate-900 dark:text-white tabular-nums mt-0.5">
-                      {salaryPayments.length}
-                    </div>
-                  </div>
-                </div>
-
-                {advances.length > 0 && (
-                  <label className="cursor-pointer flex items-center justify-between gap-3 p-3 rounded-2xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/35">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={clearPayrollIncludeAdvances}
-                        onChange={(e) => setClearPayrollIncludeAdvances(e.target.checked)}
-                        className="w-4 h-4 accent-rose-600 rounded"
-                      />
-                      <span className="font-bold text-slate-800 dark:text-slate-100">
-                        Also clear {advances.length} Salary Advance(s)
-                      </span>
-                    </div>
-                  </label>
-                )}
-
-                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
-                  This permanently removes all generated payroll statements and salary payment receipts from both this device and Firebase Cloud so you can regenerate salaries cleanly from scratch.
-                </p>
-
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={clearingAllPayroll}
-                    onClick={() => setClearPayrollModalOpen(false)}
-                    className="min-h-[44px] px-4 py-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={clearingAllPayroll}
-                    onClick={async () => {
-                      setClearingAllPayroll(true);
-                      try {
-                        await clearAttendanceAndSalaryEntries({
-                          clearAttendance: false,
-                          clearSalary: true,
-                          clearLeaves: false,
-                          clearAdvances: clearPayrollIncludeAdvances,
-                        });
-                        setClearPayrollModalOpen(false);
-                      } finally {
-                        setClearingAllPayroll(false);
-                      }
-                    }}
-                    className="flex-1 sm:flex-none min-h-[44px] px-5 py-2 rounded-2xl bg-gradient-to-r from-rose-600 to-red-600 text-white font-extrabold shadow-md shadow-rose-600/25 inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>
-                      {clearingAllPayroll ? 'Clearing Payroll...' : 'Clear All Payroll'}
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      {/* Selective Clear Payroll Statements / Payments / Advances Modal */}
+      {clearPayrollModalOpen && (
+        <ClearPayrollModal
+          employees={employees}
+          payrolls={payrolls}
+          salaryPayments={salaryPayments}
+          advances={advances}
+          onClose={() => setClearPayrollModalOpen(false)}
+          onConfirmClear={async (options) => {
+            await clearSelectedPayrollEntries(options);
+          }}
+        />
+      )}
       {renderSharedModals()}
     </div>
   );

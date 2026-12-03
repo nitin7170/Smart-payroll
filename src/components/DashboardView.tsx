@@ -266,6 +266,7 @@ export const DashboardView: React.FC = () => {
           attendanceRecords: attendance,
           approvedLeaves: leaves,
           activeAdvances: advances,
+          existingPayrolls: payrolls,
           settings,
           referenceDateISO: todayISO,
           adminEmails: [],
@@ -424,23 +425,14 @@ export const DashboardView: React.FC = () => {
       iconColor: 'text-[#7C3AED] dark:text-purple-400',
       onClick: () => navigateTo('payroll', { payrollViewTab: 'statements' }),
     },
-    role !== 'EMPLOYEE'
-      ? {
-          label: 'Reports',
-          subLabel: '',
-          icon: BarChart3,
-          bg: 'bg-[#E9F4FF] dark:bg-sky-950/45 border-[#CBE5FF] dark:border-sky-800/60',
-          iconColor: 'text-[#0284C7] dark:text-sky-400',
-          onClick: () => navigateTo('reports'),
-        }
-      : {
-          label: 'Pay',
-          subLabel: 'Advance',
-          icon: HandCoins,
-          bg: 'bg-[#E9F4FF] dark:bg-sky-950/45 border-[#CBE5FF] dark:border-sky-800/60',
-          iconColor: 'text-[#0284C7] dark:text-sky-400',
-          onClick: () => navigateTo('advances'),
-        },
+    {
+      label: 'Pay',
+      subLabel: 'Advance',
+      icon: HandCoins,
+      bg: 'bg-[#E9F4FF] dark:bg-sky-950/45 border-[#CBE5FF] dark:border-sky-800/60',
+      iconColor: 'text-[#0284C7] dark:text-sky-400',
+      onClick: () => navigateTo('advances'),
+    },
   ];
 
   const extraActions = [
@@ -458,11 +450,15 @@ export const DashboardView: React.FC = () => {
           },
         ]
       : []),
-    {
-      label: 'Pay Advance',
-      icon: HandCoins,
-      onClick: () => navigateTo('advances'),
-    },
+    ...(role !== 'EMPLOYEE'
+      ? [
+          {
+            label: 'Reports',
+            icon: BarChart3,
+            onClick: () => navigateTo('reports'),
+          },
+        ]
+      : []),
     ...(can('manage_settings')
       ? [
           {

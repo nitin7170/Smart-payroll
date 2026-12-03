@@ -755,6 +755,18 @@ export async function shareAdvanceReceipt(params: {
   }
 }
 
+function sanitizePdfText(value: string | number): string {
+  return String(value ?? '')
+    .replace(/\u2014|\u2013/g, '-')
+    .replace(/\u00b7/g, '|')
+    .replace(/\u20b9/g, 'Rs.');
+}
+
+function stripExtension(name: string, ext: string): string {
+  const lower = name.toLowerCase();
+  return lower.endsWith(ext) ? name.slice(0, -ext.length) : name;
+}
+
 // 2. Generic Table Report PDF Export
 export function exportReportToPDF(params: {
   title: string;
@@ -774,22 +786,22 @@ export function exportReportToPDF(params: {
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
-  doc.text(`${businessName} — ${title}`, 12, 11);
+  doc.text(sanitizePdfText(`${businessName} - ${title}`), 12, 11);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(203, 213, 225);
-  doc.text(subtitle, 12, 18);
+  doc.text(sanitizePdfText(subtitle), 12, 18);
 
   autoTable(doc, {
     startY: 30,
-    head: [headers],
-    body: rows.map((r) => r.map((c) => String(c))),
+    head: [headers.map((h) => sanitizePdfText(h))],
+    body: rows.map((r) => r.map((c) => sanitizePdfText(c))),
     headStyles: { fillColor: [11, 25, 44], textColor: [255, 255, 255], fontSize: 8 },
     styles: { fontSize: 7.5, cellPadding: 2, textColor: [30, 41, 59] },
     alternateRowStyles: { fillColor: [248, 250, 252] },
   });
 
-  doc.save(`${fileName}.pdf`);
+  doc.save(`${stripExtension(fileName, '.pdf')}.pdf`);
 }
 
 // 3. Excel (.xlsx) Export
@@ -802,7 +814,7 @@ export function exportReportToExcel(params: {
   const worksheet = XLSX.utils.aoa_to_sheet([params.headers, ...params.rows]);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, params.sheetName.slice(0, 31));
-  XLSX.writeFile(workbook, `${params.fileName}.xlsx`);
+  XLSX.writeFile(workbook, `${stripExtension(params.fileName, '.xlsx')}.xlsx`);
 }
 
 // 4. CSV Export
@@ -827,7 +839,7 @@ export function exportReportToCSV(params: {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${params.fileName}.csv`;
+  a.download = `${stripExtension(params.fileName, '.csv')}.csv`;
   a.click();
   URL.revokeObjectURL(url);
 }

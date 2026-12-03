@@ -34,10 +34,13 @@ import {
   formatDateDDMMYYYY,
   formatINR,
   formatINRPlain,
+  formatShortDate,
   getCurrentMonthYYYYMM,
   getMonthLabel,
   getPayrollPeriodLabel,
+  getSelectableEmployeePayrollCycles,
   getTodayISO,
+  type EmployeePayrollCycle,
 } from '../utils/calculations';
 import {
   exportReportToCSV,
@@ -60,7 +63,36 @@ type ReportScreen =
   | 'salary_payments'
   | 'employee_salary_history';
 
-type FilterRangeMode = 'daily' | 'monthly' | 'custom';
+type FilterRangeMode = 'daily' | 'monthly' | 'joining_cycle' | 'custom';
+type AttendanceBasisMode = 'calendar_month' | 'joining_cycle';
+
+interface EmployeeJoiningWindow {
+  joinDateISO: string;
+  startDate: string;
+  endDate: string;
+  shortLabel: string;
+  label: string;
+  isBeforeJoining: boolean;
+  cycleNumber?: number;
+  cycles: EmployeePayrollCycle[];
+  currentIdx: number;
+}
+
+const JOINING_CYCLE_OPTIONS: { value: string; label: string; shortLabel: string }[] = [
+  { value: '0', label: 'Current Joining Cycle', shortLabel: 'Current Cycle' },
+  { value: '-1', label: 'Previous Joining Cycle', shortLabel: 'Previous Cycle' },
+  { value: '-2', label: '2 Cycles Ago', shortLabel: '2 Cycles Ago' },
+  { value: '-3', label: '3 Cycles Ago', shortLabel: '3 Cycles Ago' },
+  { value: '-4', label: '4 Cycles Ago', shortLabel: '4 Cycles Ago' },
+  { value: '-5', label: '5 Cycles Ago', shortLabel: '5 Cycles Ago' },
+  { value: '-6', label: '6 Cycles Ago', shortLabel: '6 Cycles Ago' },
+  { value: '-7', label: '7 Cycles Ago', shortLabel: '7 Cycles Ago' },
+  { value: '-8', label: '8 Cycles Ago', shortLabel: '8 Cycles Ago' },
+  { value: '-9', label: '9 Cycles Ago', shortLabel: '9 Cycles Ago' },
+  { value: '-10', label: '10 Cycles Ago', shortLabel: '10 Cycles Ago' },
+  { value: '-11', label: '11 Cycles Ago', shortLabel: '11 Cycles Ago' },
+  { value: 'since_joining', label: 'All Since Joining Date', shortLabel: 'Since Joining' },
+];
 
 const AVATAR_STYLES = [
   'bg-[#E3F0FF] text-[#1D6CE0] dark:bg-blue-950/70 dark:text-blue-300',
@@ -129,6 +161,41 @@ function formatTime12(hhmm?: string): string {
   const period = h >= 12 ? 'PM' : 'AM';
   const h12 = h % 12 || 12;
   return `${String(h12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
+}
+
+function parseHHMMToMinutes(hhmm?: string): number | null {
+  if (!hhmm || !hhmm.includes(':')) return null;
+  const [hStr, mStr] = hhmm.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+function formatMinutesToTime12(avgMins: number | null): string {
+  if (avgMins === null || !Number.isFinite(avgMins)) return '—';
+  const rounded = ((Math.round(avgMins) % (24 * 60)) + 24 * 60) % (24 * 60);
+  const h = Math.floor(rounded / 60);
+  const m = rounded % 60;
+  return formatTime12(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`);
+}
+
+function formatWorkedHours(rec: Pick<AttendanceRecord, 'workHours' | 'checkInTime' | 'checkOutTime'>): string {
+  if (rec.workHours && rec.workHours > 0) {
+    return `${Math.round(rec.workHours * 10) / 10}h`;
+  }
+  const inMins = parseHHMMToMinutes(rec.checkInTime);
+  const outMins = parseHHMMToMinutes(rec.checkOutTime);
+  if (inMins === null || outMins === null) return '—';
+  const diff = outMins >= inMins ? outMins - inMins : 24 * 60 - inMins + outMins;
+  if (diff <= 0) return '—';
+  return `${Math.round((diff / 60) * 10) / 10}h`;
+}
+
+function getWeekdayShort(isoDate: string): string {
+  const [y, m, d] = isoDate.slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return '—';
+  return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'short' });
 }
 
 function getStatusDisplay(status?: AttendanceStatus): {
@@ -322,6 +389,8 @@ export const ReportsView: React.FC = () => {
 
   const [screen, setScreen] = useState<ReportScreen>('home');
   const [filterMode, setFilterMode] = useState<FilterRangeMode>('daily');
+  const [attendanceBasis, setAttendanceBasis] = useState<AttendanceBasisMode>('calendar_month');
+  const [joiningCycleOffset, setJoiningCycleOffset] = useState<string>('0');
   const [selectedDate, setSelectedDate] = useState<string>(todayISO);
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonth);
   const [customStartDate, setCustomStartDate] = useState<string>(`${currentMonth}-01`);
@@ -330,6 +399,22 @@ export const ReportsView: React.FC = () => {
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('all');
   const [lastUpdated, setLastUpdated] = useState<Date>(() => new Date());
   const [refreshSpin, setRefreshSpin] = useState(false);
+
+  const handleSelectFilterMode = (mode: FilterRangeMode) => {
+    setFilterMode(mode);
+    if (mode === 'joining_cycle') {
+      setAttendanceBasis('joining_cycle');
+    } else if (mode === 'monthly') {
+      setAttendanceBasis('calendar_month');
+    }
+  };
+
+  const handleSelectAttendanceBasis = (basis: AttendanceBasisMode) => {
+    setAttendanceBasis(basis);
+    if (filterMode === 'monthly' || filterMode === 'joining_cycle') {
+      setFilterMode(basis === 'joining_cycle' ? 'joining_cycle' : 'monthly');
+    }
+  };
 
   // Sub-screen states
   const [paymentSearch, setPaymentSearch] = useState('');
@@ -396,7 +481,79 @@ export const ReportsView: React.FC = () => {
     [filteredEmployees]
   );
 
-  // Attendance records scoped by current Report Filter mode (Daily / Monthly / Custom) + dept/emp
+  // Always align Joining-Date Cycle filtering to each employee's actual joiningDate
+  const dojCycleSettings = useMemo(
+    () => ({
+      ...settings,
+      payrollCycleMode: 'joining_date' as const,
+    }),
+    [settings]
+  );
+
+  // Per-employee Joining-Date Cycle window map (supports offsets 0..-11 and 'since_joining')
+  const employeeJoiningWindowMap = useMemo(() => {
+    const map = new Map<string, EmployeeJoiningWindow>();
+    const offsetNum = joiningCycleOffset === 'since_joining' ? 0 : Number(joiningCycleOffset) || 0;
+
+    employees.forEach((emp) => {
+      const rawJoin = (emp.joiningDate || '').slice(0, 10);
+      const joinDateISO = /^\d{4}-\d{2}-\d{2}$/.test(rawJoin) ? rawJoin : todayISO;
+      const cycles = getSelectableEmployeePayrollCycles(joinDateISO, dojCycleSettings, todayISO, 12);
+      const foundCurrentIdx = cycles.findIndex((c) => c.isCurrent);
+      const currentIdx = foundCurrentIdx >= 0 ? foundCurrentIdx : Math.max(0, cycles.length - 1);
+
+      if (joiningCycleOffset === 'since_joining') {
+        map.set(emp.id, {
+          joinDateISO,
+          startDate: joinDateISO,
+          endDate: todayISO,
+          shortLabel: `${formatShortDate(joinDateISO)} – Today`,
+          label: `${formatDateDDMMYYYY(joinDateISO)} to ${formatDateDDMMYYYY(todayISO)}`,
+          isBeforeJoining: false,
+          cycles,
+          currentIdx,
+        });
+        return;
+      }
+
+      const targetIdx = Math.max(0, Math.min(cycles.length - 1, currentIdx + offsetNum));
+      const chosen = cycles[targetIdx];
+      if (chosen) {
+        map.set(emp.id, {
+          joinDateISO,
+          startDate: chosen.startDate,
+          endDate: chosen.endDate,
+          shortLabel: chosen.shortLabel,
+          label: chosen.label,
+          isBeforeJoining: chosen.endDate < joinDateISO,
+          cycleNumber: chosen.cycleNumber,
+          cycles,
+          currentIdx,
+        });
+      }
+    });
+
+    return map;
+  }, [employees, dojCycleSettings, todayISO, joiningCycleOffset]);
+
+  const joiningCycleCaption = useMemo(() => {
+    const opt = JOINING_CYCLE_OPTIONS.find((o) => o.value === joiningCycleOffset);
+    const baseLabel = opt ? opt.label : 'Joining Cycle';
+    if (selectedEmployeeId !== 'all') {
+      const win = employeeJoiningWindowMap.get(selectedEmployeeId);
+      if (win) return `${baseLabel} (${win.shortLabel})`;
+    }
+    return baseLabel;
+  }, [joiningCycleOffset, selectedEmployeeId, employeeJoiningWindowMap]);
+
+  const subScreenPeriodCaption = useMemo(() => {
+    if (attendanceBasis === 'joining_cycle') {
+      return joiningCycleCaption;
+    }
+    return formatLongMonth(selectedMonth);
+  }, [attendanceBasis, joiningCycleCaption, selectedMonth]);
+
+  // Attendance records scoped by current Report Filter mode (Daily / Monthly / Joining Cycle / Custom) + dept/emp
   const scopedAttendance = useMemo(() => {
     return attendance.filter((a) => {
       if (!filteredEmpIds.has(a.employeeId)) return false;
@@ -404,10 +561,23 @@ export const ReportsView: React.FC = () => {
       if (filterMode === 'monthly') {
         return selectedMonth === 'all' || a.date.startsWith(selectedMonth);
       }
+      if (filterMode === 'joining_cycle') {
+        const win = employeeJoiningWindowMap.get(a.employeeId);
+        return win ? a.date >= win.startDate && a.date <= win.endDate : false;
+      }
       // custom
       return a.date >= customStartDate && a.date <= customEndDate;
     });
-  }, [attendance, filteredEmpIds, filterMode, selectedDate, selectedMonth, customStartDate, customEndDate]);
+  }, [
+    attendance,
+    filteredEmpIds,
+    filterMode,
+    selectedDate,
+    selectedMonth,
+    employeeJoiningWindowMap,
+    customStartDate,
+    customEndDate,
+  ]);
 
   // Month key for "(This Month)" days counter in Employee Report rows
   const activeMonthForDaysCount = useMemo(() => {
@@ -425,11 +595,20 @@ export const ReportsView: React.FC = () => {
     return map;
   }, [attendance, selectedDate]);
 
-  // Map of employeeId -> worked days in activeMonthForDaysCount
-  const monthlyWorkedDaysByEmp = useMemo(() => {
+  // Map of employeeId -> worked days in active period (calendar month, joining cycle, or custom range)
+  const workedDaysByEmp = useMemo(() => {
     const map = new Map<string, number>();
     attendance.forEach((a) => {
-      if (!a.date.startsWith(activeMonthForDaysCount)) return;
+      let inScope = false;
+      if (filterMode === 'joining_cycle') {
+        const win = employeeJoiningWindowMap.get(a.employeeId);
+        inScope = win ? a.date >= win.startDate && a.date <= win.endDate : false;
+      } else if (filterMode === 'custom') {
+        inScope = a.date >= customStartDate && a.date <= customEndDate;
+      } else {
+        inScope = a.date.startsWith(activeMonthForDaysCount);
+      }
+      if (!inScope) return;
       if (a.status === 'present') {
         map.set(a.employeeId, (map.get(a.employeeId) || 0) + 1);
       } else if (a.status === 'half_day') {
@@ -437,7 +616,14 @@ export const ReportsView: React.FC = () => {
       }
     });
     return map;
-  }, [attendance, activeMonthForDaysCount]);
+  }, [
+    attendance,
+    filterMode,
+    employeeJoiningWindowMap,
+    customStartDate,
+    customEndDate,
+    activeMonthForDaysCount,
+  ]);
 
   // Attendance Overview Stats (for Donut + 4 Pastel KPI Tiles)
   const attendanceOverview = useMemo(() => {
@@ -502,13 +688,23 @@ export const ReportsView: React.FC = () => {
     };
   }, [filterMode, filteredEmployees, dailyRecByEmp, scopedAttendance]);
 
-  // Monthly / Period Attendance Summary per Employee
+  // Monthly / Joining-Cycle / Custom Attendance Summary per Employee
   const attendanceSummaryRows = useMemo(() => {
+    const useJoiningCycle =
+      screen === 'home' ? filterMode === 'joining_cycle' : attendanceBasis === 'joining_cycle';
+    const useCustom = screen === 'home' && filterMode === 'custom';
+
     return filteredEmployees.map((emp) => {
+      const cycleWindow = employeeJoiningWindowMap.get(emp.id);
       const recs = attendance.filter((a) => {
         if (a.employeeId !== emp.id) return false;
-        if (filterMode === 'custom' && screen === 'home') {
+        if (useCustom) {
           return a.date >= customStartDate && a.date <= customEndDate;
+        }
+        if (useJoiningCycle) {
+          return cycleWindow
+            ? a.date >= cycleWindow.startDate && a.date <= cycleWindow.endDate
+            : false;
         }
         return selectedMonth === 'all' || a.date.startsWith(selectedMonth);
       });
@@ -524,33 +720,78 @@ export const ReportsView: React.FC = () => {
       const lateCount = recs.filter((r) => r.isLate).length;
       const lateMinutes = recs.reduce((s, r) => s + (r.lateMinutes || 0), 0);
       const overtime = Math.round(recs.reduce((s, r) => s + (r.overtimeHours || 0), 0) * 10) / 10;
-      return { emp, present, halfDay, absent, leaves, lateCount, lateMinutes, overtime, recs };
+      const inMinsList = recs
+        .map((r) => parseHHMMToMinutes(r.checkInTime))
+        .filter((v): v is number => v !== null);
+      const outMinsList = recs
+        .map((r) => parseHHMMToMinutes(r.checkOutTime))
+        .filter((v): v is number => v !== null);
+      const avgCheckIn =
+        inMinsList.length > 0
+          ? formatMinutesToTime12(inMinsList.reduce((a, b) => a + b, 0) / inMinsList.length)
+          : '—';
+      const avgCheckOut =
+        outMinsList.length > 0
+          ? formatMinutesToTime12(outMinsList.reduce((a, b) => a + b, 0) / outMinsList.length)
+          : '—';
+      return {
+        emp,
+        cycleWindow,
+        present,
+        halfDay,
+        absent,
+        leaves,
+        lateCount,
+        lateMinutes,
+        overtime,
+        avgCheckIn,
+        avgCheckOut,
+        recs,
+      };
     });
-  }, [filteredEmployees, attendance, filterMode, screen, customStartDate, customEndDate, selectedMonth]);
+  }, [
+    filteredEmployees,
+    attendance,
+    filterMode,
+    attendanceBasis,
+    screen,
+    employeeJoiningWindowMap,
+    customStartDate,
+    customEndDate,
+    selectedMonth,
+  ]);
 
-  // Late Arrival records for Late Arrivals sub-screen
+  // Late Arrival records for Late Arrivals sub-screen (supports Calendar Month & Joining Cycle)
   const lateRecords = useMemo(() => {
     return attendance
       .filter((a) => {
         if (!filteredEmpIds.has(a.employeeId)) return false;
         if (!a.isLate && !(a.lateMinutes && a.lateMinutes > 0)) return false;
+        if (attendanceBasis === 'joining_cycle') {
+          const win = employeeJoiningWindowMap.get(a.employeeId);
+          return win ? a.date >= win.startDate && a.date <= win.endDate : false;
+        }
         if (selectedMonth !== 'all' && !a.date.startsWith(selectedMonth)) return false;
         return true;
       })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [attendance, filteredEmpIds, selectedMonth]);
+  }, [attendance, filteredEmpIds, attendanceBasis, employeeJoiningWindowMap, selectedMonth]);
 
-  // Overtime records for Overtime Report sub-screen
+  // Overtime records for Overtime Report sub-screen (supports Calendar Month & Joining Cycle)
   const overtimeRecords = useMemo(() => {
     return attendance
       .filter((a) => {
         if (!filteredEmpIds.has(a.employeeId)) return false;
         if (!a.overtimeHours || a.overtimeHours <= 0) return false;
+        if (attendanceBasis === 'joining_cycle') {
+          const win = employeeJoiningWindowMap.get(a.employeeId);
+          return win ? a.date >= win.startDate && a.date <= win.endDate : false;
+        }
         if (selectedMonth !== 'all' && !a.date.startsWith(selectedMonth)) return false;
         return true;
       })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [attendance, filteredEmpIds, selectedMonth]);
+  }, [attendance, filteredEmpIds, attendanceBasis, employeeJoiningWindowMap, selectedMonth]);
 
   // Payroll helpers (for Salary Register, Salary Payments, Employee Salary History)
   const paidByPayrollId = useMemo(() => {
@@ -667,8 +908,9 @@ export const ReportsView: React.FC = () => {
   const activePeriodCaption = useMemo(() => {
     if (filterMode === 'daily') return formatDisplayDateWithDay(selectedDate);
     if (filterMode === 'monthly') return formatLongMonth(selectedMonth);
+    if (filterMode === 'joining_cycle') return joiningCycleCaption;
     return `${formatDateDDMMYYYY(customStartDate)} to ${formatDateDDMMYYYY(customEndDate)}`;
-  }, [filterMode, selectedDate, selectedMonth, customStartDate, customEndDate]);
+  }, [filterMode, selectedDate, selectedMonth, joiningCycleCaption, customStartDate, customEndDate]);
 
   // Build export dataset dynamically based on active screen & filter mode
   const buildCurrentDataset = (): {
@@ -680,30 +922,71 @@ export const ReportsView: React.FC = () => {
     shareSummary: string;
   } => {
     const periodLabel = formatLongMonth(selectedMonth);
+    const attendancePeriodLabel = subScreenPeriodCaption;
+    const attendanceFileSuffix =
+      attendanceBasis === 'joining_cycle'
+        ? `DOJ_Cycle_${joiningCycleOffset}`
+        : selectedMonth;
 
     if (screen === 'home') {
       if (filterMode === 'daily') {
+        const dailyLines = filteredEmployees.map((emp) => {
+          const rec = dailyRecByEmp.get(emp.id);
+          const st = getStatusDisplay(rec?.status).label;
+          return `${emp.fullName} (${emp.employeeCode}): ${st} | In: ${formatTime12(rec?.checkInTime)} | Out: ${formatTime12(rec?.checkOutTime)}`;
+        });
         return {
           title: 'Daily Attendance Report',
           subtitle: `Date: ${formatDisplayDateWithDay(selectedDate)} · ${filteredEmployees.length} Employee(s)`,
           fileBase: `Daily_Attendance_${selectedDate}`,
-          headers: ['Code', 'Employee', 'Department', 'Status', 'Check In', 'Check Out', 'Late (Min)', 'Month Days'],
+          headers: ['Code', 'Employee', 'Department', 'In Time', 'Out Time', 'Work Hrs', 'Status', 'Late (Min)', 'Month Days'],
           rows: filteredEmployees.map((emp) => {
             const rec = dailyRecByEmp.get(emp.id);
             const st = getStatusDisplay(rec?.status).label;
-            const days = monthlyWorkedDaysByEmp.get(emp.id) || 0;
+            const days = workedDaysByEmp.get(emp.id) || 0;
             return [
               emp.employeeCode,
               emp.fullName,
               emp.department || '—',
-              st,
               formatTime12(rec?.checkInTime),
               formatTime12(rec?.checkOutTime),
+              rec ? formatWorkedHours(rec) : '—',
+              st,
               rec?.lateMinutes || 0,
               days,
             ];
           }),
-          shareSummary: `${settings.businessName} — Daily Attendance (${formatDisplayDateWithDay(selectedDate)})\nPresent: ${attendanceOverview.present} (${attendanceOverview.presentPct}%)\nAbsent: ${attendanceOverview.absent} · Leave: ${attendanceOverview.leave} · Late: ${attendanceOverview.late}`,
+          shareSummary: [
+            `${settings.businessName} — Daily Attendance (${formatDisplayDateWithDay(selectedDate)})`,
+            `Present: ${attendanceOverview.present} (${attendanceOverview.presentPct}%) | Absent: ${attendanceOverview.absent} | Leave: ${attendanceOverview.leave} | Late: ${attendanceOverview.late}`,
+            '--- Staff In / Out Timings ---',
+            ...dailyLines,
+          ].join('\n'),
+        };
+      }
+
+      if (filterMode === 'joining_cycle') {
+        return {
+          title: 'Joining-Cycle Attendance Report',
+          subtitle: `Filter: ${joiningCycleCaption} · ${filteredEmployees.length} Employee(s)`,
+          fileBase: `Attendance_DOJ_Cycle_${joiningCycleOffset}`,
+          headers: ['Code', 'Employee', 'Department', 'Joining Date', 'Cycle Period', 'Avg In', 'Avg Out', 'Present', 'Half Day', 'Absent', 'Leaves', 'Late Days', 'OT Hrs'],
+          rows: attendanceSummaryRows.map((r) => [
+            r.emp.employeeCode,
+            r.emp.fullName,
+            r.emp.department || '—',
+            r.cycleWindow ? formatDateDDMMYYYY(r.cycleWindow.joinDateISO) : '—',
+            r.cycleWindow?.shortLabel || '—',
+            r.avgCheckIn,
+            r.avgCheckOut,
+            r.present,
+            r.halfDay,
+            r.absent,
+            r.leaves,
+            r.lateCount,
+            r.overtime,
+          ]),
+          shareSummary: `${settings.businessName} — Joining-Cycle Attendance (${joiningCycleCaption})\nPresent: ${attendanceOverview.present} · Absent: ${attendanceOverview.absent} · Leave: ${attendanceOverview.leave} · Late: ${attendanceOverview.late}`,
         };
       }
 
@@ -711,11 +994,13 @@ export const ReportsView: React.FC = () => {
         title: filterMode === 'custom' ? 'Custom Attendance Report' : 'Monthly Attendance Report',
         subtitle: `Period: ${activePeriodCaption} · ${filteredEmployees.length} Employee(s)`,
         fileBase: `Attendance_Report_${filterMode === 'custom' ? `${customStartDate}_${customEndDate}` : selectedMonth}`,
-        headers: ['Code', 'Employee', 'Department', 'Present', 'Half Day', 'Absent', 'Leaves', 'Late Days', 'OT Hrs'],
+        headers: ['Code', 'Employee', 'Department', 'Avg In', 'Avg Out', 'Present', 'Half Day', 'Absent', 'Leaves', 'Late Days', 'OT Hrs'],
         rows: attendanceSummaryRows.map((r) => [
           r.emp.employeeCode,
           r.emp.fullName,
           r.emp.department || '—',
+          r.avgCheckIn,
+          r.avgCheckOut,
           r.present,
           r.halfDay,
           r.absent,
@@ -730,22 +1015,39 @@ export const ReportsView: React.FC = () => {
     if (screen === 'late_arrivals') {
       return {
         title: 'Late Arrivals Report',
-        subtitle: `Period: ${periodLabel} · ${lateRecords.length} Late Entry(s)`,
-        fileBase: `Late_Arrivals_${selectedMonth}`,
-        headers: ['Date', 'Code', 'Employee', 'Department', 'Check In', 'Late (Mins)', 'Method'],
+        subtitle: `${attendanceBasis === 'joining_cycle' ? 'Joining Cycle' : 'Period'}: ${attendancePeriodLabel} · ${lateRecords.length} Late Entry(s)`,
+        fileBase: `Late_Arrivals_${attendanceFileSuffix}`,
+        headers:
+          attendanceBasis === 'joining_cycle'
+            ? ['Date', 'Code', 'Employee', 'Department', 'Cycle Period', 'In Time', 'Out Time', 'Late (Mins)', 'Method']
+            : ['Date', 'Code', 'Employee', 'Department', 'In Time', 'Out Time', 'Late (Mins)', 'Method'],
         rows: lateRecords.map((r) => {
           const emp = empMap.get(r.employeeId);
-          return [
-            formatDateDDMMYYYY(r.date),
-            emp?.employeeCode || r.employeeId,
-            emp?.fullName || 'Employee',
-            emp?.department || '—',
-            formatTime12(r.checkInTime),
-            r.lateMinutes || 0,
-            r.method.toUpperCase(),
-          ];
+          const win = employeeJoiningWindowMap.get(r.employeeId);
+          return attendanceBasis === 'joining_cycle'
+            ? [
+                formatDateDDMMYYYY(r.date),
+                emp?.employeeCode || r.employeeId,
+                emp?.fullName || 'Employee',
+                emp?.department || '—',
+                win?.shortLabel || '—',
+                formatTime12(r.checkInTime),
+                formatTime12(r.checkOutTime),
+                r.lateMinutes || 0,
+                r.method.toUpperCase(),
+              ]
+            : [
+                formatDateDDMMYYYY(r.date),
+                emp?.employeeCode || r.employeeId,
+                emp?.fullName || 'Employee',
+                emp?.department || '—',
+                formatTime12(r.checkInTime),
+                formatTime12(r.checkOutTime),
+                r.lateMinutes || 0,
+                r.method.toUpperCase(),
+              ];
         }),
-        shareSummary: `${settings.businessName} — Late Arrivals (${periodLabel})\nTotal Late Check-ins: ${lateRecords.length}`,
+        shareSummary: `${settings.businessName} — Late Arrivals (${attendancePeriodLabel})\nTotal Late Check-ins: ${lateRecords.length}`,
       };
     }
 
@@ -753,37 +1055,142 @@ export const ReportsView: React.FC = () => {
       const totalOt = Math.round(overtimeRecords.reduce((s, r) => s + (r.overtimeHours || 0), 0) * 10) / 10;
       return {
         title: 'Overtime Report',
-        subtitle: `Period: ${periodLabel} · ${totalOt} Total OT Hrs`,
-        fileBase: `Overtime_Report_${selectedMonth}`,
-        headers: ['Date', 'Code', 'Employee', 'Department', 'Check In', 'Check Out', 'OT Hrs', 'Est. OT Pay'],
+        subtitle: `${attendanceBasis === 'joining_cycle' ? 'Joining Cycle' : 'Period'}: ${attendancePeriodLabel} · ${totalOt} Total OT Hrs`,
+        fileBase: `Overtime_Report_${attendanceFileSuffix}`,
+        headers:
+          attendanceBasis === 'joining_cycle'
+            ? ['Date', 'Code', 'Employee', 'Department', 'Cycle Period', 'In Time', 'Out Time', 'OT Hrs', 'Est. OT Pay']
+            : ['Date', 'Code', 'Employee', 'Department', 'In Time', 'Out Time', 'OT Hrs', 'Est. OT Pay'],
         rows: overtimeRecords.map((r) => {
           const emp = empMap.get(r.employeeId);
+          const win = employeeJoiningWindowMap.get(r.employeeId);
           const otPay = Math.round((r.overtimeHours || 0) * (emp?.overtimeRatePerHour || 0));
-          return [
-            formatDateDDMMYYYY(r.date),
-            emp?.employeeCode || r.employeeId,
-            emp?.fullName || 'Employee',
-            emp?.department || '—',
-            formatTime12(r.checkInTime),
-            formatTime12(r.checkOutTime),
-            r.overtimeHours || 0,
-            formatINRPlain(otPay),
-          ];
+          return attendanceBasis === 'joining_cycle'
+            ? [
+                formatDateDDMMYYYY(r.date),
+                emp?.employeeCode || r.employeeId,
+                emp?.fullName || 'Employee',
+                emp?.department || '—',
+                win?.shortLabel || '—',
+                formatTime12(r.checkInTime),
+                formatTime12(r.checkOutTime),
+                r.overtimeHours || 0,
+                formatINRPlain(otPay),
+              ]
+            : [
+                formatDateDDMMYYYY(r.date),
+                emp?.employeeCode || r.employeeId,
+                emp?.fullName || 'Employee',
+                emp?.department || '—',
+                formatTime12(r.checkInTime),
+                formatTime12(r.checkOutTime),
+                r.overtimeHours || 0,
+                formatINRPlain(otPay),
+              ];
         }),
-        shareSummary: `${settings.businessName} — Overtime Report (${periodLabel})\nTotal Overtime: ${totalOt} hrs across ${overtimeRecords.length} record(s)`,
+        shareSummary: `${settings.businessName} — Overtime Report (${attendancePeriodLabel})\nTotal Overtime: ${totalOt} hrs across ${overtimeRecords.length} record(s)`,
       };
     }
 
-    if (screen === 'monthly_attendance' || screen === 'employee_attendance') {
+    if (screen === 'employee_attendance') {
+      const focusEmpId =
+        selectedEmployeeId !== 'all' ? selectedEmployeeId : activeEmployees[0]?.id || '';
+      const focusEmp = empMap.get(focusEmpId);
+      const focusWin = employeeJoiningWindowMap.get(focusEmpId);
+      const empRecs = attendance
+        .filter((a) => {
+          if (a.employeeId !== focusEmpId) return false;
+          if (attendanceBasis === 'joining_cycle') {
+            return focusWin ? a.date >= focusWin.startDate && a.date <= focusWin.endDate : false;
+          }
+          return selectedMonth === 'all' || a.date.startsWith(selectedMonth);
+        })
+        .sort((a, b) => b.date.localeCompare(a.date));
+      const periodDesc =
+        attendanceBasis === 'joining_cycle'
+          ? focusWin?.label || joiningCycleCaption
+          : periodLabel;
+
+      const pCount = empRecs.filter((r) => r.status === 'present').length;
+      const hCount = empRecs.filter((r) => r.status === 'half_day').length;
+      const aCount = empRecs.filter((r) => r.status === 'absent').length;
+      const lCount = empRecs.filter(
+        (r) =>
+          r.status === 'paid_leave' ||
+          r.status === 'medical_leave' ||
+          r.status === 'unpaid_leave'
+      ).length;
+      const dailyShareLines = empRecs.map((rec) => {
+        const st = getStatusDisplay(rec.status).label;
+        const inStr = formatTime12(rec.checkInTime);
+        const outStr = formatTime12(rec.checkOutTime);
+        const hrs = formatWorkedHours(rec);
+        return `${formatDateDDMMYYYY(rec.date)} (${getWeekdayShort(rec.date)}): ${st} | In: ${inStr} | Out: ${outStr}${hrs !== '—' ? ` (${hrs})` : ''}`;
+      });
+
       return {
-        title: screen === 'employee_attendance' ? 'Employee-wise Attendance Report' : 'Monthly Attendance Summary',
+        title: `Employee Attendance — ${focusEmp?.fullName || 'Staff'}`,
+        subtitle: `Code: ${focusEmp?.employeeCode || '—'}${focusWin ? ` · DOJ: ${formatDateDDMMYYYY(focusWin.joinDateISO)}` : ''} · Period: ${periodDesc}`,
+        fileBase: `Employee_Attendance_${focusEmp?.employeeCode || 'Staff'}_${attendanceFileSuffix}`,
+        headers: ['Date', 'Day', 'In Time', 'Out Time', 'Work Hrs', 'Late (Mins)', 'OT Hrs', 'Status', 'Method'],
+        rows: empRecs.map((rec) => [
+          formatDateDDMMYYYY(rec.date),
+          getWeekdayShort(rec.date),
+          formatTime12(rec.checkInTime),
+          formatTime12(rec.checkOutTime),
+          formatWorkedHours(rec),
+          rec.lateMinutes || 0,
+          rec.overtimeHours || 0,
+          getStatusDisplay(rec.status).label,
+          rec.method.toUpperCase(),
+        ]),
+        shareSummary: [
+          `${settings.businessName} — ${focusEmp?.fullName || 'Employee'} (${focusEmp?.employeeCode || '—'})`,
+          `Period: ${periodDesc}`,
+          `Present: ${pCount} | Half Day: ${hCount} | Absent: ${aCount} | Leave: ${lCount}`,
+          '--- Daily In / Out Log ---',
+          ...dailyShareLines,
+        ].join('\n'),
+      };
+    }
+
+    if (screen === 'monthly_attendance') {
+      if (attendanceBasis === 'joining_cycle') {
+        return {
+          title: 'Joining-Cycle Attendance Summary',
+          subtitle: `Filter: ${joiningCycleCaption} · ${attendanceSummaryRows.length} Staff`,
+          fileBase: `Attendance_Summary_${attendanceFileSuffix}`,
+          headers: ['Code', 'Employee', 'Department', 'Joining Date', 'Cycle Period', 'Avg In', 'Avg Out', 'Present', 'Half Day', 'Absent', 'Leaves', 'Late Days', 'OT Hrs'],
+          rows: attendanceSummaryRows.map((r) => [
+            r.emp.employeeCode,
+            r.emp.fullName,
+            r.emp.department || '—',
+            r.cycleWindow ? formatDateDDMMYYYY(r.cycleWindow.joinDateISO) : '—',
+            r.cycleWindow?.shortLabel || '—',
+            r.avgCheckIn,
+            r.avgCheckOut,
+            r.present,
+            r.halfDay,
+            r.absent,
+            r.leaves,
+            r.lateCount,
+            r.overtime,
+          ]),
+          shareSummary: `${settings.businessName} — Joining-Cycle Attendance (${joiningCycleCaption})\nStaff Tracked: ${attendanceSummaryRows.length}`,
+        };
+      }
+
+      return {
+        title: 'Monthly Attendance Summary',
         subtitle: `Period: ${periodLabel}`,
         fileBase: `Attendance_Summary_${selectedMonth}`,
-        headers: ['Code', 'Employee', 'Department', 'Present', 'Half Day', 'Absent', 'Leaves', 'Late Days', 'OT Hrs'],
+        headers: ['Code', 'Employee', 'Department', 'Avg In', 'Avg Out', 'Present', 'Half Day', 'Absent', 'Leaves', 'Late Days', 'OT Hrs'],
         rows: attendanceSummaryRows.map((r) => [
           r.emp.employeeCode,
           r.emp.fullName,
           r.emp.department || '—',
+          r.avgCheckIn,
+          r.avgCheckOut,
           r.present,
           r.halfDay,
           r.absent,
@@ -853,7 +1260,7 @@ export const ReportsView: React.FC = () => {
       businessName: settings.businessName,
       headers: ds.headers,
       rows: ds.rows,
-      fileName: `${ds.fileBase}.pdf`,
+      fileName: ds.fileBase,
     });
     notify(`${ds.title} exported as PDF.`, 'success');
   };
@@ -864,7 +1271,7 @@ export const ReportsView: React.FC = () => {
       sheetName: ds.title.slice(0, 30),
       headers: ds.headers,
       rows: ds.rows,
-      fileName: `${ds.fileBase}.xlsx`,
+      fileName: ds.fileBase,
     });
     notify(`${ds.title} exported as Excel (.xlsx).`, 'success');
   };
@@ -874,7 +1281,7 @@ export const ReportsView: React.FC = () => {
     exportReportToCSV({
       headers: ds.headers,
       rows: ds.rows,
-      fileName: `${ds.fileBase}.csv`,
+      fileName: ds.fileBase,
     });
     notify(`${ds.title} exported as CSV.`, 'success');
   };
@@ -965,8 +1372,8 @@ export const ReportsView: React.FC = () => {
       },
       {
         id: 'monthly_attendance',
-        title: 'Monthly Attendance',
-        subtitle: 'Monthly summary & analysis',
+        title: 'Monthly / Cycle Attendance',
+        subtitle: 'Calendar month & DOJ cycle summary',
         icon: CalendarCheck2,
         cardBg:
           'bg-gradient-to-r from-[#E6FAEE] to-[#F4FDF7] dark:from-emerald-950/50 dark:to-slate-900 border-[#C6F2D6] dark:border-emerald-900/60',
@@ -1095,11 +1502,12 @@ export const ReportsView: React.FC = () => {
               </h2>
             </div>
 
-            <div className="inline-flex items-center p-0.5 rounded-full bg-[#F1F5FB] dark:bg-slate-800 border border-[#DCE6F5] dark:border-slate-700">
+            <div className="inline-flex items-center p-0.5 rounded-full bg-[#F1F5FB] dark:bg-slate-800 border border-[#DCE6F5] dark:border-slate-700 max-w-full overflow-x-auto">
               {(
                 [
                   { id: 'daily', label: 'Daily' },
                   { id: 'monthly', label: 'Monthly' },
+                  { id: 'joining_cycle', label: 'Joining Cycle' },
                   { id: 'custom', label: 'Custom' },
                 ] as { id: FilterRangeMode; label: string }[]
               ).map((mode) => {
@@ -1108,8 +1516,8 @@ export const ReportsView: React.FC = () => {
                   <button
                     key={mode.id}
                     type="button"
-                    onClick={() => setFilterMode(mode.id)}
-                    className={`px-3 sm:px-4 py-1.5 rounded-full text-[11px] sm:text-xs font-bold transition-all whitespace-nowrap ${
+                    onClick={() => handleSelectFilterMode(mode.id)}
+                    className={`px-2.5 sm:px-3.5 py-1.5 rounded-full text-[11px] sm:text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
                       active
                         ? 'bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white shadow-[0_3px_8px_rgba(0,98,230,0.28)]'
                         : 'text-[#0F1F3D] dark:text-slate-300 hover:text-[#1A85FF]'
@@ -1159,6 +1567,41 @@ export const ReportsView: React.FC = () => {
                     </option>
                   ))}
                   <option value="all">All Months</option>
+                </select>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5" />
+              </div>
+            )}
+
+            {filterMode === 'joining_cycle' && (
+              <div className="relative flex items-center">
+                <CalendarCheck2 className="w-3.5 h-3.5 text-[#1A85FF] pointer-events-none absolute left-3" />
+                <select
+                  value={joiningCycleOffset}
+                  onChange={(e) => setJoiningCycleOffset(e.target.value)}
+                  aria-label="Select employee joining cycle"
+                  className="w-full appearance-none pl-8 pr-7 py-2 min-h-[40px] rounded-xl bg-[#F8FBFF] dark:bg-slate-800/80 border border-[#DCE6F5] dark:border-slate-700 text-[11px] sm:text-xs font-bold text-[#0F1F3D] dark:text-white focus:outline-none truncate cursor-pointer"
+                >
+                  {JOINING_CYCLE_OPTIONS.map((opt) => {
+                    let optionLabel = opt.label;
+                    if (selectedEmployeeId !== 'all') {
+                      const win = employeeJoiningWindowMap.get(selectedEmployeeId);
+                      if (win) {
+                        if (opt.value === 'since_joining') {
+                          optionLabel = `${opt.shortLabel} (${formatShortDate(win.joinDateISO)} – Today)`;
+                        } else {
+                          const offsetNum = Number(opt.value) || 0;
+                          const idx = Math.max(0, Math.min(win.cycles.length - 1, win.currentIdx + offsetNum));
+                          const c = win.cycles[idx];
+                          if (c) optionLabel = `${opt.shortLabel} · ${c.shortLabel}`;
+                        }
+                      }
+                    }
+                    return (
+                      <option key={opt.value} value={opt.value}>
+                        {optionLabel}
+                      </option>
+                    );
+                  })}
                 </select>
                 <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5" />
               </div>
@@ -1420,8 +1863,9 @@ export const ReportsView: React.FC = () => {
               {filteredEmployees.map((emp, idx) => {
                 const dailyRec = dailyRecByEmp.get(emp.id);
                 const statusInfo = getStatusDisplay(dailyRec?.status);
-                const workedMonthDays = monthlyWorkedDaysByEmp.get(emp.id) || 0;
+                const workedPeriodDays = workedDaysByEmp.get(emp.id) || 0;
                 const empPeriodSummary = attendanceSummaryRows.find((r) => r.emp.id === emp.id);
+                const empWin = employeeJoiningWindowMap.get(emp.id);
 
                 return (
                   <button
@@ -1433,7 +1877,7 @@ export const ReportsView: React.FC = () => {
                     }}
                     className="w-full px-3.5 sm:px-4 py-3 flex items-center justify-between gap-2.5 text-left hover:bg-[#F7FAFF] dark:hover:bg-slate-800/50 transition-colors"
                   >
-                    {/* Left: Avatar + Name + Code · Dept */}
+                    {/* Left: Avatar + Name + Code · Dept (+ DOJ Cycle when active) */}
                     <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
                       <EmployeeAvatar emp={emp} name={emp.fullName} index={idx} />
                       <div className="min-w-0">
@@ -1444,6 +1888,16 @@ export const ReportsView: React.FC = () => {
                           <span className="font-mono font-semibold">{emp.employeeCode}</span>
                           {emp.department ? ` · ${emp.department}` : ''}
                         </div>
+                        {filterMode === 'daily' && (
+                          <div className="text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate mt-0.5 tabular-nums">
+                            In: {formatTime12(dailyRec?.checkInTime)} · Out: {formatTime12(dailyRec?.checkOutTime)}
+                          </div>
+                        )}
+                        {filterMode === 'joining_cycle' && empWin && (
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5 tabular-nums">
+                            DOJ {formatShortDate(empWin.joinDateISO)} · {empWin.shortLabel}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1470,16 +1924,20 @@ export const ReportsView: React.FC = () => {
                       )}
                     </div>
 
-                    {/* Right: Days (This Month) + Chevron */}
+                    {/* Right: Days (Active Scope) + Chevron */}
                     <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                       <div className="flex items-center gap-1.5 text-right">
                         <Calendar className="w-3.5 h-3.5 text-slate-400 hidden sm:block shrink-0" />
                         <div>
                           <div className="font-display font-extrabold text-[11px] sm:text-xs text-[#0F1F3D] dark:text-white leading-tight tabular-nums whitespace-nowrap">
-                            {workedMonthDays} {workedMonthDays === 1 ? 'Day' : 'Days'}
+                            {workedPeriodDays} {workedPeriodDays === 1 ? 'Day' : 'Days'}
                           </div>
                           <div className="text-[9px] sm:text-[10px] text-slate-500 dark:text-slate-400 leading-tight whitespace-nowrap">
-                            (This Month)
+                            {filterMode === 'joining_cycle'
+                              ? '(Joining Cycle)'
+                              : filterMode === 'custom'
+                              ? '(Custom Range)'
+                              : '(This Month)'}
                           </div>
                         </div>
                       </div>
@@ -1495,49 +1953,120 @@ export const ReportsView: React.FC = () => {
     );
   }
 
+  const renderAttendanceBasisFilterBar = (singleEmpWindow?: EmployeeJoiningWindow) => (
+    <div className="bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800 rounded-2xl p-2.5 sm:p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+      <div
+        role="group"
+        aria-label="Attendance calculation basis"
+        className="inline-flex items-center p-1 rounded-xl bg-[#F1F5FB] dark:bg-slate-800 border border-[#DCE6F5] dark:border-slate-700 self-start"
+      >
+        <button
+          type="button"
+          onClick={() => handleSelectAttendanceBasis('calendar_month')}
+          className={`px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
+            attendanceBasis === 'calendar_month'
+              ? 'bg-white dark:bg-slate-900 text-[#0052CC] dark:text-sky-400 shadow-2xs'
+              : 'text-slate-600 dark:text-slate-300 hover:text-[#0F1F3D] dark:hover:text-white'
+          }`}
+        >
+          Calendar Month
+        </button>
+        <button
+          type="button"
+          onClick={() => handleSelectAttendanceBasis('joining_cycle')}
+          className={`px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all whitespace-nowrap shrink-0 ${
+            attendanceBasis === 'joining_cycle'
+              ? 'bg-white dark:bg-slate-900 text-[#0052CC] dark:text-sky-400 shadow-2xs'
+              : 'text-slate-600 dark:text-slate-300 hover:text-[#0F1F3D] dark:hover:text-white'
+          }`}
+        >
+          Joining Cycle
+        </button>
+      </div>
+
+      {attendanceBasis === 'calendar_month' ? (
+        <div className="relative flex items-center sm:min-w-[210px]">
+          <Calendar className="w-3.5 h-3.5 text-[#1A85FF] pointer-events-none absolute left-3" />
+          <select
+            value={selectedMonth}
+            onChange={(e) => setSelectedMonth(e.target.value)}
+            aria-label="Select calendar month"
+            className="w-full appearance-none pl-8 pr-7 py-2 min-h-[38px] rounded-xl bg-[#F8FBFF] dark:bg-slate-800/80 border border-[#DCE6F5] dark:border-slate-700 text-xs font-bold text-[#0F1F3D] dark:text-white cursor-pointer truncate"
+          >
+            {availableMonths.map((m) => (
+              <option key={m} value={m}>
+                {formatLongMonth(m)}
+              </option>
+            ))}
+            <option value="all">All Months</option>
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5" />
+        </div>
+      ) : (
+        <div className="relative flex items-center sm:min-w-[240px]">
+          <CalendarCheck2 className="w-3.5 h-3.5 text-[#1A85FF] pointer-events-none absolute left-3" />
+          <select
+            value={joiningCycleOffset}
+            onChange={(e) => setJoiningCycleOffset(e.target.value)}
+            aria-label="Select joining cycle period"
+            className="w-full appearance-none pl-8 pr-7 py-2 min-h-[38px] rounded-xl bg-[#F8FBFF] dark:bg-slate-800/80 border border-[#DCE6F5] dark:border-slate-700 text-xs font-bold text-[#0F1F3D] dark:text-white cursor-pointer truncate"
+          >
+            {JOINING_CYCLE_OPTIONS.map((opt) => {
+              let label = opt.label;
+              if (singleEmpWindow) {
+                if (opt.value === 'since_joining') {
+                  label = `${opt.shortLabel} (${formatShortDate(singleEmpWindow.joinDateISO)} – Today)`;
+                } else {
+                  const offsetNum = Number(opt.value) || 0;
+                  const idx = Math.max(
+                    0,
+                    Math.min(singleEmpWindow.cycles.length - 1, singleEmpWindow.currentIdx + offsetNum)
+                  );
+                  const c = singleEmpWindow.cycles[idx];
+                  if (c) label = `${c.shortLabel}${opt.value === '0' ? ' (Current)' : ''}`;
+                }
+              }
+              return (
+                <option key={opt.value} value={opt.value}>
+                  {label}
+                </option>
+              );
+            })}
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5" />
+        </div>
+      )}
+    </div>
+  );
+
   // =========================================================================
-  // SUB-SCREEN: MONTHLY ATTENDANCE SUMMARY
+  // SUB-SCREEN: MONTHLY / JOINING-CYCLE ATTENDANCE SUMMARY
   // =========================================================================
   if (screen === 'monthly_attendance') {
     return (
       <div className="space-y-3.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setScreen('home')}
-              aria-label="Back to Reports"
-              className="w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 flex items-center justify-center text-[#0F1F3D] dark:text-white hover:bg-blue-50 shrink-0"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-            <div className="min-w-0">
-              <h1 className="font-display font-extrabold text-base sm:text-lg text-[#0F1F3D] dark:text-white truncate">
-                Monthly Attendance
-              </h1>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                Monthly summary &amp; analysis for {formatLongMonth(selectedMonth)}
-              </p>
-            </div>
-          </div>
-
-          <div className="relative inline-flex items-center shrink-0">
-            <select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              aria-label="Select month"
-              className="appearance-none pl-3 pr-7 py-2 min-h-[38px] rounded-full bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 text-xs font-extrabold text-[#0F1F3D] dark:text-white cursor-pointer"
-            >
-              {availableMonths.map((m) => (
-                <option key={m} value={m}>
-                  {formatShortMonth(m)}
-                </option>
-              ))}
-              <option value="all">All Time</option>
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2" />
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setScreen('home')}
+            aria-label="Back to Reports"
+            className="w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 flex items-center justify-center text-[#0F1F3D] dark:text-white hover:bg-blue-50 shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="font-display font-extrabold text-base sm:text-lg text-[#0F1F3D] dark:text-white truncate">
+              {attendanceBasis === 'joining_cycle' ? 'Joining-Cycle Attendance' : 'Monthly Attendance'}
+            </h1>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {attendanceBasis === 'joining_cycle'
+                ? `Aligned to each employee's date of joining · ${joiningCycleCaption}`
+                : `Calendar month summary for ${formatLongMonth(selectedMonth)}`}
+            </p>
           </div>
         </div>
+
+        {renderAttendanceBasisFilterBar()}
 
         <div className="bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800 rounded-3xl overflow-hidden shadow-[0_4px_16px_rgba(15,23,42,0.04)]">
           <div className="overflow-x-auto">
@@ -1545,6 +2074,10 @@ export const ReportsView: React.FC = () => {
               <thead>
                 <tr className="border-b border-slate-100 dark:border-slate-800 bg-[#F8FBFF] dark:bg-slate-800/50 text-[11px] font-bold text-slate-500">
                   <th className="py-2.5 px-3">Employee</th>
+                  {attendanceBasis === 'joining_cycle' && (
+                    <th className="py-2.5 px-2 whitespace-nowrap">DOJ / Cycle Window</th>
+                  )}
+                  <th className="py-2.5 px-2 whitespace-nowrap">Avg In / Out</th>
                   <th className="py-2.5 px-2 text-center">Present</th>
                   <th className="py-2.5 px-2 text-center">Absent</th>
                   <th className="py-2.5 px-2 text-center">Leave</th>
@@ -1554,13 +2087,39 @@ export const ReportsView: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {attendanceSummaryRows.map((row) => (
-                  <tr key={row.emp.id} className="hover:bg-blue-50/30 dark:hover:bg-slate-800/40">
+                  <tr
+                    key={row.emp.id}
+                    onClick={() => {
+                      setSelectedEmployeeId(row.emp.id);
+                      setScreen('employee_attendance');
+                    }}
+                    className="hover:bg-blue-50/30 dark:hover:bg-slate-800/40 cursor-pointer transition-colors"
+                  >
                     <td className="py-2.5 px-3">
                       <div className="font-bold text-[#0F1F3D] dark:text-white">
                         {row.emp.fullName}
                       </div>
-                      <div className="text-[10px] font-mono text-slate-500">
+                      <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
                         {row.emp.employeeCode} · {row.emp.department || 'General'}
+                      </div>
+                    </td>
+                    {attendanceBasis === 'joining_cycle' && (
+                      <td className="py-2.5 px-2 whitespace-nowrap tabular-nums">
+                        <div className="text-[11px] font-semibold text-[#0F1F3D] dark:text-slate-200">
+                          {row.cycleWindow?.shortLabel || '—'}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                          DOJ {row.cycleWindow ? formatDateDDMMYYYY(row.cycleWindow.joinDateISO) : '—'}
+                          {row.cycleWindow?.isBeforeJoining ? ' · Pre-joining' : ''}
+                        </div>
+                      </td>
+                    )}
+                    <td className="py-2.5 px-2 whitespace-nowrap tabular-nums">
+                      <div className="text-[11px] font-semibold text-[#0F1F3D] dark:text-slate-200">
+                        {row.avgCheckIn}
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Out: {row.avgCheckOut}
                       </div>
                     </td>
                     <td className="py-2.5 px-2 text-center font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
@@ -1597,12 +2156,15 @@ export const ReportsView: React.FC = () => {
     const focusEmpId =
       selectedEmployeeId !== 'all' ? selectedEmployeeId : activeEmployees[0]?.id || '';
     const focusEmp = empMap.get(focusEmpId);
+    const focusWindow = employeeJoiningWindowMap.get(focusEmpId);
     const empRecords = attendance
-      .filter(
-        (a) =>
-          a.employeeId === focusEmpId &&
-          (selectedMonth === 'all' || a.date.startsWith(selectedMonth))
-      )
+      .filter((a) => {
+        if (a.employeeId !== focusEmpId) return false;
+        if (attendanceBasis === 'joining_cycle') {
+          return focusWindow ? a.date >= focusWindow.startDate && a.date <= focusWindow.endDate : false;
+        }
+        return selectedMonth === 'all' || a.date.startsWith(selectedMonth);
+      })
       .sort((a, b) => b.date.localeCompare(a.date));
 
     const empPresent = empRecords.filter((r) => r.status === 'present').length;
@@ -1614,6 +2176,11 @@ export const ReportsView: React.FC = () => {
         r.status === 'medical_leave' ||
         r.status === 'unpaid_leave'
     ).length;
+
+    const activeEmpPeriodLabel =
+      attendanceBasis === 'joining_cycle'
+        ? focusWindow?.shortLabel || joiningCycleCaption
+        : formatLongMonth(selectedMonth);
 
     return (
       <div className="space-y-3.5">
@@ -1631,47 +2198,33 @@ export const ReportsView: React.FC = () => {
               Employee-wise Attendance
             </h1>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              Individual day-by-day attendance log
+              {focusWindow
+                ? `DOJ ${formatDateDDMMYYYY(focusWindow.joinDateISO)} · ${activeEmpPeriodLabel}`
+                : 'Individual day-by-day attendance log'}
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
-          <div className="relative flex items-center">
-            <User className="w-3.5 h-3.5 text-[#1A85FF] pointer-events-none absolute left-3" />
-            <select
-              value={focusEmpId}
-              onChange={(e) => setSelectedEmployeeId(e.target.value)}
-              aria-label="Select employee"
-              className="w-full appearance-none pl-8 pr-7 py-2 min-h-[40px] rounded-2xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 text-xs font-extrabold text-[#0F1F3D] dark:text-white truncate cursor-pointer"
-            >
-              {activeEmployees.map((emp) => (
-                <option key={emp.id} value={emp.id}>
-                  {emp.fullName} ({emp.employeeCode})
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2.5" />
-          </div>
-
-          <div className="relative flex items-center">
-            <Calendar className="w-3.5 h-3.5 text-[#1A85FF] pointer-events-none absolute left-3" />
-            <select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              aria-label="Select month"
-              className="w-full appearance-none pl-8 pr-7 py-2 min-h-[40px] rounded-2xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 text-xs font-extrabold text-[#0F1F3D] dark:text-white truncate cursor-pointer"
-            >
-              {availableMonths.map((m) => (
-                <option key={m} value={m}>
-                  {formatLongMonth(m)}
-                </option>
-              ))}
-              <option value="all">All Months</option>
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2.5" />
-          </div>
+        {/* Employee Selector */}
+        <div className="relative flex items-center">
+          <User className="w-3.5 h-3.5 text-[#1A85FF] pointer-events-none absolute left-3" />
+          <select
+            value={focusEmpId}
+            onChange={(e) => setSelectedEmployeeId(e.target.value)}
+            aria-label="Select employee"
+            className="w-full appearance-none pl-8 pr-7 py-2 min-h-[40px] rounded-2xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 text-xs font-extrabold text-[#0F1F3D] dark:text-white truncate cursor-pointer"
+          >
+            {activeEmployees.map((emp) => (
+              <option key={emp.id} value={emp.id}>
+                {emp.fullName} ({emp.employeeCode})
+                {emp.joiningDate ? ` · DOJ ${formatShortDate(emp.joiningDate)}` : ''}
+              </option>
+            ))}
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2.5" />
         </div>
+
+        {renderAttendanceBasisFilterBar(focusWindow)}
 
         {/* Employee KPI Strip */}
         <div className="grid grid-cols-4 gap-2">
@@ -1701,43 +2254,87 @@ export const ReportsView: React.FC = () => {
           </div>
         </div>
 
-        {/* Day-by-Day Attendance Table */}
+        {/* Day-by-Day Attendance Table with Prominent In / Out Time Columns */}
         <div className="bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800 rounded-3xl overflow-hidden shadow-[0_4px_16px_rgba(15,23,42,0.04)]">
-          <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs font-extrabold text-[#0F1F3D] dark:text-white">
-            <span>{focusEmp?.fullName || 'Employee'} — Daily Log</span>
-            <span className="font-mono text-[11px] text-slate-500">{empRecords.length} entries</span>
+          <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs font-extrabold text-[#0F1F3D] dark:text-white">
+            <span className="truncate">{focusEmp?.fullName || 'Employee'} — Daily Log</span>
+            <span className="font-mono text-[11px] text-slate-500 whitespace-nowrap tabular-nums">
+              {empRecords.length} entries
+            </span>
           </div>
           {empRecords.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">
-              No attendance records logged for {formatLongMonth(selectedMonth)}.
+              No attendance records logged for {activeEmpPeriodLabel}.
             </div>
           ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {empRecords.map((rec) => {
-                const st = getStatusDisplay(rec.status);
-                return (
-                  <div
-                    key={rec.id}
-                    className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs"
-                  >
-                    <div>
-                      <div className="font-bold text-[#0F1F3D] dark:text-white">
-                        {formatDisplayDateWithDay(rec.date)}
-                      </div>
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                        In: {formatTime12(rec.checkInTime)} · Out: {formatTime12(rec.checkOutTime)}
-                        {rec.isLate && rec.lateMinutes ? ` · Late ${rec.lateMinutes}m` : ''}
-                        {rec.overtimeHours ? ` · OT ${rec.overtimeHours}h` : ''}
-                      </div>
-                    </div>
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${st.bg} ${st.text}`}
-                    >
-                      {st.label}
-                    </span>
-                  </div>
-                );
-              })}
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 dark:border-slate-800 bg-[#F8FBFF] dark:bg-slate-800/50 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                    <th className="py-2.5 pl-4 pr-2 whitespace-nowrap">Date</th>
+                    <th className="py-2.5 px-2 whitespace-nowrap">In Time</th>
+                    <th className="py-2.5 px-2 whitespace-nowrap">Out Time</th>
+                    <th className="py-2.5 px-2 text-center whitespace-nowrap">Hrs</th>
+                    <th className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {empRecords.map((rec) => {
+                    const st = getStatusDisplay(rec.status);
+                    const hrs = formatWorkedHours(rec);
+                    const hasIn = Boolean(rec.checkInTime);
+                    const hasOut = Boolean(rec.checkOutTime);
+                    return (
+                      <tr key={rec.id} className="hover:bg-[#F8FBFF] dark:hover:bg-slate-800/40">
+                        <td className="py-2.5 pl-4 pr-2 whitespace-nowrap">
+                          <div className="font-bold text-[#0F1F3D] dark:text-white tabular-nums">
+                            {formatDisplayDateWithDay(rec.date)}
+                          </div>
+                          {(rec.isLate && rec.lateMinutes) || rec.overtimeHours ? (
+                            <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                              {rec.isLate && rec.lateMinutes ? `Late ${rec.lateMinutes}m` : ''}
+                              {rec.isLate && rec.lateMinutes && rec.overtimeHours ? ' · ' : ''}
+                              {rec.overtimeHours ? `OT ${rec.overtimeHours}h` : ''}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="py-2.5 px-2 whitespace-nowrap font-mono tabular-nums">
+                          <span
+                            className={
+                              hasIn
+                                ? 'font-bold text-[#0F1F3D] dark:text-slate-100'
+                                : 'text-slate-400 dark:text-slate-500'
+                            }
+                          >
+                            {formatTime12(rec.checkInTime)}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-2 whitespace-nowrap font-mono tabular-nums">
+                          <span
+                            className={
+                              hasOut
+                                ? 'font-bold text-[#0F1F3D] dark:text-slate-100'
+                                : 'text-slate-400 dark:text-slate-500'
+                            }
+                          >
+                            {formatTime12(rec.checkOutTime)}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-2 text-center whitespace-nowrap font-mono font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                          {hrs}
+                        </td>
+                        <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold ${st.bg} ${st.text}`}
+                          >
+                            {st.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
@@ -1754,42 +2351,26 @@ export const ReportsView: React.FC = () => {
     const totalLateMins = lateRecords.reduce((s, r) => s + (r.lateMinutes || 0), 0);
     return (
       <div className="space-y-3.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setScreen('home')}
-              aria-label="Back to Reports"
-              className="w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 flex items-center justify-center text-[#0F1F3D] dark:text-white hover:bg-blue-50 shrink-0"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-            <div className="min-w-0">
-              <h1 className="font-display font-extrabold text-base sm:text-lg text-[#0F1F3D] dark:text-white truncate">
-                Late Arrivals Report
-              </h1>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                Late check-ins &amp; delay duration for {formatLongMonth(selectedMonth)}
-              </p>
-            </div>
-          </div>
-
-          <div className="relative inline-flex items-center shrink-0">
-            <select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              className="appearance-none pl-3 pr-7 py-2 min-h-[38px] rounded-full bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 text-xs font-extrabold text-[#0F1F3D] dark:text-white"
-            >
-              {availableMonths.map((m) => (
-                <option key={m} value={m}>
-                  {formatShortMonth(m)}
-                </option>
-              ))}
-              <option value="all">All Time</option>
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2" />
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setScreen('home')}
+            aria-label="Back to Reports"
+            className="w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 flex items-center justify-center text-[#0F1F3D] dark:text-white hover:bg-blue-50 shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="font-display font-extrabold text-base sm:text-lg text-[#0F1F3D] dark:text-white truncate">
+              Late Arrivals Report
+            </h1>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              Late check-ins &amp; delay duration · {subScreenPeriodCaption}
+            </p>
           </div>
         </div>
+
+        {renderAttendanceBasisFilterBar()}
 
         <div className="grid grid-cols-2 gap-2.5">
           <div className="rounded-2xl p-3 bg-[#FFF4D6] dark:bg-amber-950/50 border border-[#FCE1A0] dark:border-amber-900/60">
@@ -1809,12 +2390,13 @@ export const ReportsView: React.FC = () => {
         <div className="bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800 rounded-3xl overflow-hidden shadow-[0_4px_16px_rgba(15,23,42,0.04)]">
           {lateRecords.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">
-              No late arrivals recorded for {formatLongMonth(selectedMonth)}.
+              No late arrivals recorded for {subScreenPeriodCaption}.
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {lateRecords.map((rec) => {
                 const emp = empMap.get(rec.employeeId);
+                const win = employeeJoiningWindowMap.get(rec.employeeId);
                 return (
                   <div
                     key={rec.id}
@@ -1824,8 +2406,9 @@ export const ReportsView: React.FC = () => {
                       <div className="font-bold text-[#0F1F3D] dark:text-white truncate">
                         {emp?.fullName || rec.employeeId}
                       </div>
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                        {formatDisplayDateWithDay(rec.date)} · Checked in at {formatTime12(rec.checkInTime)}
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        {formatDisplayDateWithDay(rec.date)} · In: {formatTime12(rec.checkInTime)} · Out: {formatTime12(rec.checkOutTime)}
+                        {attendanceBasis === 'joining_cycle' && win ? ` · Cycle ${win.shortLabel}` : ''}
                       </div>
                     </div>
                     <span className="px-2.5 py-1 rounded-full bg-[#FFF3D6] dark:bg-amber-950/60 text-[#B45309] dark:text-amber-300 font-bold text-[11px] tabular-nums whitespace-nowrap">
@@ -1856,42 +2439,26 @@ export const ReportsView: React.FC = () => {
 
     return (
       <div className="space-y-3.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setScreen('home')}
-              aria-label="Back to Reports"
-              className="w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 flex items-center justify-center text-[#0F1F3D] dark:text-white hover:bg-blue-50 shrink-0"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-            <div className="min-w-0">
-              <h1 className="font-display font-extrabold text-base sm:text-lg text-[#0F1F3D] dark:text-white truncate">
-                Overtime Report
-              </h1>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                Extra working hours &amp; estimated overtime pay
-              </p>
-            </div>
-          </div>
-
-          <div className="relative inline-flex items-center shrink-0">
-            <select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              className="appearance-none pl-3 pr-7 py-2 min-h-[38px] rounded-full bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 text-xs font-extrabold text-[#0F1F3D] dark:text-white"
-            >
-              {availableMonths.map((m) => (
-                <option key={m} value={m}>
-                  {formatShortMonth(m)}
-                </option>
-              ))}
-              <option value="all">All Time</option>
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-slate-500 pointer-events-none absolute right-2" />
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setScreen('home')}
+            aria-label="Back to Reports"
+            className="w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 flex items-center justify-center text-[#0F1F3D] dark:text-white hover:bg-blue-50 shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="font-display font-extrabold text-base sm:text-lg text-[#0F1F3D] dark:text-white truncate">
+              Overtime Report
+            </h1>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              Extra working hours &amp; estimated overtime pay · {subScreenPeriodCaption}
+            </p>
           </div>
         </div>
+
+        {renderAttendanceBasisFilterBar()}
 
         <div className="grid grid-cols-2 gap-2.5">
           <div className="rounded-2xl p-3 bg-[#FFF0F4] dark:bg-rose-950/50 border border-[#FFD3E0] dark:border-rose-900/60">
@@ -1911,12 +2478,13 @@ export const ReportsView: React.FC = () => {
         <div className="bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800 rounded-3xl overflow-hidden shadow-[0_4px_16px_rgba(15,23,42,0.04)]">
           {overtimeRecords.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">
-              No overtime hours recorded for {formatLongMonth(selectedMonth)}.
+              No overtime hours recorded for {subScreenPeriodCaption}.
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {overtimeRecords.map((rec) => {
                 const emp = empMap.get(rec.employeeId);
+                const win = employeeJoiningWindowMap.get(rec.employeeId);
                 const estPay = Math.round((rec.overtimeHours || 0) * (emp?.overtimeRatePerHour || 0));
                 return (
                   <div
@@ -1929,6 +2497,7 @@ export const ReportsView: React.FC = () => {
                       </div>
                       <div className="text-[10px] text-slate-500 dark:text-slate-400">
                         {formatDisplayDateWithDay(rec.date)} · {formatTime12(rec.checkInTime)} – {formatTime12(rec.checkOutTime)}
+                        {attendanceBasis === 'joining_cycle' && win ? ` · Cycle ${win.shortLabel}` : ''}
                       </div>
                     </div>
                     <div className="text-right shrink-0">

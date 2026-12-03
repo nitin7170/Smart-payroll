@@ -23,7 +23,7 @@ import {
   hasOverlappingPayrollPeriod,
   type EmployeePayrollCycle,
 } from '../utils/calculations';
-import { getPayrollPaymentSummary } from './paymentService';
+import { getPayrollPaymentSummary, isPayrollEditableStatus } from './paymentService';
 
 export type ProrationMode = 'auto' | 'monthly_with_deductions' | 'strict_attendance_prorata';
 
@@ -75,6 +75,10 @@ export interface PayrollCalculationInput {
   attendanceRecords: AttendanceRecord[];
   approvedLeaves: LeaveRequest[];
   activeAdvances: SalaryAdvance[];
+  /** Existing payroll statements used to avoid double-deducting unsettled advances already allocated to other unpaid cycles */
+  existingPayrolls?: PayrollRecord[];
+  /** Optional payroll ID to exclude when recalculating an existing statement against `existingPayrolls` */
+  excludePayrollId?: string;
   settings: BusinessSettings;
   allowances?: number;
   bonus?: number;
@@ -146,6 +150,93 @@ function getUtcDayOfWeek(isoDate: string): number {
   const parts = isoDate.slice(0, 10).split('-').map(Number);
   if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return 0;
   return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2])).getUTCDay();
+}
+
+/**
+ * Returns virtual copies of an employee's active advances with their remaining unallocated
+ * `outstandingBalance` after subtracting advances ALREADY claimed on other unpaid payroll
+ * statements (all strictly earlier unpaid cycles, plus any strictly later locked unpaid cycles).
+ *
+ * This guarantees an unsettled advance can NEVER be double- or triple-deducted when multiple
+ * monthly payroll cycles remain unpaid simultaneously (e.g., Oct + Nov + Dec).
+ */
+export function getUnallocatedAdvancesForPeriod(params: {
+  employeeId: string;
+  payrollStartDate: string;
+  payrollEndDate: string;
+  advances: SalaryAdvance[];
+  existingPayrolls?: PayrollRecord[];
+  excludePayrollId?: string;
+}): SalaryAdvance[] {
+  const {
+    employeeId,
+    payrollStartDate,
+    payrollEndDate,
+    advances,
+    existingPayrolls,
+    excludePayrollId,
+  } = params;
+
+  const empActive = advances
+    .filter(
+      (a) =>
+        a.employeeId === employeeId &&
+        a.status === 'active' &&
+        a.outstandingBalance > 0
+    )
+    .sort((a, b) => (a.advanceDate || '').localeCompare(b.advanceDate || ''));
+
+  if (!existingPayrolls || existingPayrolls.length === 0 || empActive.length === 0) {
+    return empActive;
+  }
+
+  const remainingById = new Map<string, number>();
+  for (const adv of empActive) {
+    remainingById.set(adv.id, round2(adv.outstandingBalance));
+  }
+
+  // Other unpaid statements that already hold a claim on these unsettled active advances:
+  // 1) All strictly earlier unpaid statements (draft, under_review, approved, payment_pending, partially_paid)
+  // 2) Any strictly later LOCKED (non-editable) unpaid statements (approved, payment_pending, partially_paid)
+  const claimingPayrolls = existingPayrolls
+    .filter((p) => {
+      if (p.employeeId !== employeeId) return false;
+      if (excludePayrollId && p.id === excludePayrollId) return false;
+      if (p.status === 'paid') return false;
+      if (!(p.advanceRecovery > 0)) return false;
+
+      const pStart = p.payrollStartDate || `${p.month}-01`;
+      const pEnd = p.payrollEndDate || `${p.month}-28`;
+      const isStrictlyEarlier = Boolean(payrollStartDate) && pEnd < payrollStartDate;
+      const isStrictlyLaterLocked =
+        Boolean(payrollEndDate) && pStart > payrollEndDate && !isPayrollEditableStatus(p.status);
+
+      return isStrictlyEarlier || isStrictlyLaterLocked;
+    })
+    .sort((a, b) =>
+      (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
+    );
+
+  for (const p of claimingPayrolls) {
+    let claimed = round2(p.advanceRecovery);
+    const pEnd = p.payrollEndDate || `${p.month}-31`;
+    for (const adv of empActive) {
+      if (claimed <= 0) break;
+      if (adv.advanceDate && adv.advanceDate > pEnd) continue;
+      const rem = remainingById.get(adv.id) ?? 0;
+      if (rem <= 0) continue;
+      const used = round2(Math.min(claimed, rem));
+      remainingById.set(adv.id, Math.max(0, round2(rem - used)));
+      claimed = round2(claimed - used);
+    }
+  }
+
+  return empActive
+    .map((adv) => ({
+      ...adv,
+      outstandingBalance: remainingById.get(adv.id) ?? 0,
+    }))
+    .filter((adv) => adv.outstandingBalance > 0);
 }
 
 /**
@@ -545,13 +636,26 @@ export function calculatePayrollWithBreakdown(
 
   const grossEarnings = round2(basicPay + overtimePay + cleanBonus + cleanAllowances);
 
-  // 5. Salary Advance Recovery (FIFO across active advances dated on/before cycle end)
+  // 5. Salary Advance Recovery (FIFO across active advances dated on/before cycle end,
+  // excluding amounts already claimed by other unpaid payroll cycles so advances are never double-deducted)
+  const unallocatedAdvances =
+    overrideAdvanceRecovery === undefined && input.existingPayrolls
+      ? getUnallocatedAdvancesForPeriod({
+          employeeId: employee.id,
+          payrollStartDate,
+          payrollEndDate,
+          advances: activeAdvances,
+          existingPayrolls: input.existingPayrolls,
+          excludePayrollId: input.excludePayrollId,
+        })
+      : activeAdvances;
+
   const advancePlan =
     overrideAdvanceRecovery !== undefined || autoRecoverAdvances
       ? computeAdvanceRecoveryPlan({
           employeeId: employee.id,
           payrollEndDate,
-          advances: activeAdvances,
+          advances: unallocatedAdvances,
           overrideTotalRecovery: overrideAdvanceRecovery,
         })
       : { totalRecovery: 0, allocations: [] };
@@ -687,6 +791,7 @@ export function generateEmployeePayrollStatement(params: {
     attendanceRecords: params.attendanceRecords,
     approvedLeaves: params.approvedLeaves,
     activeAdvances: params.activeAdvances,
+    existingPayrolls: params.existingPayrolls,
     settings: params.settings,
     prorationMode: params.prorationMode,
     adminEmails: params.adminEmails,
@@ -704,6 +809,7 @@ export function recalculatePayrollStatement(params: {
   attendanceRecords: AttendanceRecord[];
   approvedLeaves: LeaveRequest[];
   activeAdvances: SalaryAdvance[];
+  existingPayrolls?: PayrollRecord[];
   settings: BusinessSettings;
   prorationMode?: ProrationMode;
   referenceDateISO?: string;
@@ -720,6 +826,8 @@ export function recalculatePayrollStatement(params: {
     attendanceRecords: params.attendanceRecords,
     approvedLeaves: params.approvedLeaves,
     activeAdvances: params.activeAdvances,
+    existingPayrolls: params.existingPayrolls,
+    excludePayrollId: existingRecord.id,
     settings: params.settings,
     allowances: existingRecord.allowances,
     bonus: existingRecord.bonus,
@@ -1061,6 +1169,100 @@ export function computeEmployeePreviousBalance(params: {
   };
 }
 
+/**
+ * Audits all unpaid payroll statements per employee in chronological order and removes any
+ * mathematically impossible double-counted advance deductions (where a later unpaid statement
+ * re-deducted an unsettled advance already claimed by an earlier unpaid statement).
+ * Never alters statements that already have recorded salary payments.
+ */
+export function reconcileDuplicateAdvanceDeductions(params: {
+  payrolls: PayrollRecord[];
+  salaryPayments: SalaryPayment[];
+  advances: SalaryAdvance[];
+}): PayrollRecord[] {
+  const { payrolls, salaryPayments, advances } = params;
+  const changed: PayrollRecord[] = [];
+
+  const byEmployee = new Map<string, PayrollRecord[]>();
+  for (const p of payrolls) {
+    if (p.status === 'paid') continue;
+    const list = byEmployee.get(p.employeeId) || [];
+    list.push(p);
+    byEmployee.set(p.employeeId, list);
+  }
+
+  for (const [employeeId, empUnpaid] of byEmployee.entries()) {
+    const withAdvance = empUnpaid.filter((p) => p.advanceRecovery > 0);
+    if (withAdvance.length < 2) continue;
+
+    const empActive = advances
+      .filter(
+        (a) =>
+          a.employeeId === employeeId &&
+          a.status === 'active' &&
+          a.outstandingBalance > 0
+      )
+      .sort((a, b) => (a.advanceDate || '').localeCompare(b.advanceDate || ''));
+
+    const remainingById = new Map<string, number>();
+    for (const adv of empActive) {
+      remainingById.set(adv.id, round2(adv.outstandingBalance));
+    }
+
+    const empPayments = salaryPayments.filter((pm) => pm.employeeId === employeeId);
+    const sorted = [...empUnpaid].sort((a, b) =>
+      (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
+    );
+
+    let earlierClaimedTotal = 0;
+
+    for (const p of sorted) {
+      if (!(p.advanceRecovery > 0)) continue;
+      const pEnd = p.payrollEndDate || `${p.month}-31`;
+
+      let maxValidRecovery = 0;
+      for (const adv of empActive) {
+        if (adv.advanceDate && adv.advanceDate > pEnd) continue;
+        maxValidRecovery = round2(maxValidRecovery + (remainingById.get(adv.id) ?? 0));
+      }
+
+      const pSum = getPayrollPaymentSummary(p, empPayments);
+      let effectiveRecovery = round2(p.advanceRecovery);
+
+      if (
+        earlierClaimedTotal > 0 &&
+        effectiveRecovery > maxValidRecovery + 0.005 &&
+        pSum.totalPaid === 0
+      ) {
+        effectiveRecovery = maxValidRecovery;
+        const fixed = applyPayrollManualAdjustments(p, {
+          allowances: p.allowances,
+          bonus: p.bonus,
+          advanceRecovery: effectiveRecovery,
+          otherDeductions: p.otherDeductions,
+        });
+        changed.push(fixed);
+      }
+
+      // Allocate effectiveRecovery FIFO from remaining active advances
+      let toConsume = effectiveRecovery;
+      for (const adv of empActive) {
+        if (toConsume <= 0) break;
+        if (adv.advanceDate && adv.advanceDate > pEnd) continue;
+        const rem = remainingById.get(adv.id) ?? 0;
+        if (rem <= 0) continue;
+        const used = round2(Math.min(toConsume, rem));
+        remainingById.set(adv.id, Math.max(0, round2(rem - used)));
+        toConsume = round2(toConsume - used);
+      }
+
+      earlierClaimedTotal = round2(earlierClaimedTotal + effectiveRecovery);
+    }
+  }
+
+  return changed;
+}
+
 export function calculateEmployeePayroll(input: PayrollCalculationInput): PayrollRecord {
   return calculatePayrollWithBreakdown(input).record;
 }
@@ -1070,6 +1272,7 @@ export const payrollService = {
   getCyclesForEmployee: getEmployeePayrollCycles,
   getCurrentCycleForEmployee: getCurrentEmployeePayrollCycle,
   hasOverlappingPayrollPeriod,
+  getUnallocatedAdvancesForPeriod,
   computeAdvanceRecoveryPlan,
   calculatePayrollWithBreakdown,
   calculateEmployeePayroll,
@@ -1077,6 +1280,7 @@ export const payrollService = {
   recalculatePayrollStatement,
   applyPayrollManualAdjustments,
   buildAdvanceSettlementUpdates,
+  reconcileDuplicateAdvanceDeductions,
   buildEmployeeCycleSchedules,
   computeEmployeePreviousBalance,
 };

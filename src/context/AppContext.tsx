@@ -13,8 +13,10 @@ import { localDb } from '../services/dexieDb';
 import {
   clearAllOperationalData,
   clearAttendanceAndSalaryRecords,
+  clearSelectedPayrollRecords,
   type ClearAttendanceSalaryOptions,
   type ClearAttendanceSalaryResult,
+  type ClearSelectedPayrollOptions,
   deleteLocalAndQueue,
   flushSyncQueue,
   pullCloudToLocal,
@@ -31,6 +33,7 @@ import { getDefaultBusinessSettings } from '../utils/seedData';
 import {
   buildAdvanceSettlementUpdates,
   recalculatePayrollStatement,
+  reconcileDuplicateAdvanceDeductions,
 } from '../services/payrollService';
 import {
   buildPaymentReversal,
@@ -116,6 +119,7 @@ export interface NavigationIntent {
 const SESSION_CACHE_KEY = 'jain_payroll_offline_session_v1';
 const DEMO_PURGED_KEY = 'jain_demo_data_purged_v1';
 const PRORATA_DRAFT_RECALC_KEY = 'jain_attendance_prorata_recalc_v2';
+const ADVANCE_DEDUP_RECALC_KEY = 'jain_payroll_advance_dedup_v1';
 const THEME_STORAGE_KEY = 'jain_payroll_theme_v1';
 const DISMISSED_RECOVERY_KEY = 'jain_dismissed_recovery_ids_v1';
 
@@ -220,6 +224,9 @@ interface AppContextValue {
   updateAdminUser: (admin: AdminUser) => Promise<void>;
   clearAttendanceAndSalaryEntries: (
     options?: ClearAttendanceSalaryOptions
+  ) => Promise<ClearAttendanceSalaryResult>;
+  clearSelectedPayrollEntries: (
+    options: ClearSelectedPayrollOptions
   ) => Promise<ClearAttendanceSalaryResult>;
   clearAllWorkspaceData: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -682,7 +689,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             new Set([BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ...(profile.email ? [profile.email] : [])])
           ).slice(0, 10);
 
-          for (const draft of drafts) {
+          const allExistingPayrolls = await localDb.payrolls.toArray();
+          const workingPayrolls = [...allExistingPayrolls];
+          const sortedDrafts = [...drafts].sort((a, b) =>
+            (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
+          );
+
+          for (const draft of sortedDrafts) {
             const emp = empMap.get(draft.employeeId);
             if (!emp) continue;
             const { record: fresh } = recalculatePayrollStatement({
@@ -691,15 +704,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               attendanceRecords: atts,
               approvedLeaves: lvs,
               activeAdvances: advs,
+              existingPayrolls: workingPayrolls,
               settings: activeCfg,
               preserveAdvanceOverride: false,
               adminEmails: draft.adminEmails?.length ? draft.adminEmails : adminList,
             });
+            const idx = workingPayrolls.findIndex((p) => p.id === fresh.id);
+            if (idx >= 0) workingPayrolls[idx] = fresh;
             if (
               fresh.netSalary !== draft.netSalary ||
               fresh.monthlyBasicSalary !== draft.monthlyBasicSalary ||
               fresh.payableWorkingDays !== draft.payableWorkingDays ||
-              fresh.unpaidLeaveDeduction !== draft.unpaidLeaveDeduction
+              fresh.unpaidLeaveDeduction !== draft.unpaidLeaveDeduction ||
+              fresh.advanceRecovery !== draft.advanceRecovery
             ) {
               await saveLocalAndQueue(
                 'payrolls',
@@ -710,6 +727,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           }
           safeStorageSet(PRORATA_DRAFT_RECALC_KEY, '1');
+        }
+
+        // One-time healing migration: remove double/triple-counted unsettled advance deductions
+        // across multiple unpaid payroll cycles (e.g. Oct + Nov + Dec) without touching paid records.
+        if (
+          safeStorageGet(ADVANCE_DEDUP_RECALC_KEY) !== '1' &&
+          (profile.role === 'SUPER_ADMIN' || profile.role === 'ACCOUNTS_ADMIN')
+        ) {
+          const [allPayrolls, allPayments, allAdvances] = await Promise.all([
+            localDb.payrolls.toArray(),
+            localDb.salaryPayments.toArray(),
+            localDb.advances.toArray(),
+          ]);
+          const fixedPayrolls = reconcileDuplicateAdvanceDeductions({
+            payrolls: allPayrolls,
+            salaryPayments: allPayments,
+            advances: allAdvances,
+          });
+          for (const fixed of fixedPayrolls) {
+            const prev = allPayrolls.find((p) => p.id === fixed.id);
+            await saveLocalAndQueue(
+              'payrolls',
+              fixed.id,
+              fixed as unknown as Record<string, unknown>,
+              prev?.clientUpdatedAt || 0
+            );
+          }
+          safeStorageSet(ADVANCE_DEDUP_RECALC_KEY, '1');
         }
 
         await refreshFromLocal();
@@ -814,13 +859,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const refreshDraftPayrollsForEmployees = useCallback(
     async (
       employeeIds?: string[],
-      affectedDates?: string[]
+      affectedDates?: string[],
+      excludePayrollIds?: string[]
     ) => {
       if (role !== 'SUPER_ADMIN' && role !== 'ACCOUNTS_ADMIN') return 0;
 
-      const [allDrafts, allEmployees, allAttendance, allLeaves, allAdvances, cfg] =
+      const [allPayrolls, allEmployees, allAttendance, allLeaves, allAdvances, cfg] =
         await Promise.all([
-          localDb.payrolls.where('status').equals('draft').toArray(),
+          localDb.payrolls.toArray(),
           localDb.employees.toArray(),
           localDb.attendance.toArray(),
           localDb.leaves.toArray(),
@@ -828,15 +874,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           localDb.settings.get('business_config'),
         ]);
 
+      const allDrafts = allPayrolls
+        .filter((p) => p.status === 'draft' || p.status === 'under_review')
+        .sort((a, b) =>
+          (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
+        );
+
       if (allDrafts.length === 0) return 0;
 
       const activeSettings = cfg || getDefaultBusinessSettings();
       const empMap = new Map(allEmployees.map((e) => [e.id, e]));
       const empIdSet = employeeIds && employeeIds.length > 0 ? new Set(employeeIds) : null;
+      const excludeIdSet =
+        excludePayrollIds && excludePayrollIds.length > 0 ? new Set(excludePayrollIds) : null;
       const adminList = getAdminEmailsList();
+      const workingPayrolls = [...allPayrolls];
       let updatedCount = 0;
 
       for (const draft of allDrafts) {
+        if (excludeIdSet && excludeIdSet.has(draft.id)) continue;
         if (empIdSet && !empIdSet.has(draft.employeeId)) continue;
         if (
           affectedDates &&
@@ -858,10 +914,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           attendanceRecords: allAttendance,
           approvedLeaves: allLeaves,
           activeAdvances: allAdvances,
+          existingPayrolls: workingPayrolls,
           settings: activeSettings,
           preserveAdvanceOverride: false,
           adminEmails: adminList,
         });
+
+        const workIdx = workingPayrolls.findIndex((p) => p.id === fresh.id);
+        if (workIdx >= 0) workingPayrolls[workIdx] = fresh;
 
         const changed =
           fresh.monthlyBasicSalary !== draft.monthlyBasicSalary ||
@@ -1065,10 +1125,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         next.id,
         `${next.employeeName} (${next.month}) payroll ${next.status.toUpperCase()} — Net INR ${next.netSalary}`
       );
+      await refreshDraftPayrollsForEmployees([next.employeeId], undefined, [next.id]);
       await refreshFromLocal();
       if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
     },
-    [getAdminEmailsList, isOnline, logAction, refreshFromLocal]
+    [getAdminEmailsList, isOnline, logAction, refreshDraftPayrollsForEmployees, refreshFromLocal]
   );
 
   const saveBulkPayrolls = useCallback(
@@ -1085,11 +1146,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await saveLocalAndQueue('payrolls', next.id, next as unknown as Record<string, unknown>, prev?.clientUpdatedAt || 0);
       }
       await logAction('GENERATE_PAYROLL', 'payrolls', `batch_${now}`, `Generated ${records.length} payroll statement(s) (${label})`);
+      const affectedEmpIds = Array.from(new Set(records.map((r) => r.employeeId)));
+      const savedIds = records.map((r) => r.id);
+      if (affectedEmpIds.length > 0) {
+        await refreshDraftPayrollsForEmployees(affectedEmpIds, undefined, savedIds);
+      }
       await refreshFromLocal();
       notify(`Generated ${records.length} payroll statement(s).`);
       if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
     },
-    [getAdminEmailsList, isOnline, logAction, notify, refreshFromLocal]
+    [getAdminEmailsList, isOnline, logAction, notify, refreshDraftPayrollsForEmployees, refreshFromLocal]
   );
 
   const deletePayroll = useCallback(
@@ -1102,11 +1168,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         payrollId,
         `Deleted payroll statement for ${existing?.employeeName || payrollId} (${existing?.payrollStartDate || existing?.month || ''})`
       );
+      if (existing?.employeeId) {
+        await refreshDraftPayrollsForEmployees([existing.employeeId]);
+      }
       await refreshFromLocal();
       notify('Payroll statement deleted.', 'info');
       if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
     },
-    [isOnline, logAction, notify, refreshFromLocal]
+    [isOnline, logAction, notify, refreshDraftPayrollsForEmployees, refreshFromLocal]
+  );
+
+  const clearSelectedPayrollEntries = useCallback(
+    async (options: ClearSelectedPayrollOptions): Promise<ClearAttendanceSalaryResult> => {
+      if (role !== 'SUPER_ADMIN') {
+        notify('Only Super Admin can clear payroll statements or payment records.', 'error');
+        return { localCleared: 0, cloudCleared: 0, cloudFailed: 0 };
+      }
+      const res = await clearSelectedPayrollRecords(true, options);
+      if (res.affectedEmployeeIds.length > 0) {
+        await refreshDraftPayrollsForEmployees(res.affectedEmployeeIds);
+      }
+      const parts: string[] = [];
+      if (options.payrollIds.length > 0) {
+        parts.push(`${options.payrollIds.length} statement${options.payrollIds.length === 1 ? '' : 's'}`);
+      }
+      if (options.paymentIds.length > 0) {
+        parts.push(`${options.paymentIds.length} payment${options.paymentIds.length === 1 ? '' : 's'}`);
+      }
+      if (options.advanceIds && options.advanceIds.length > 0) {
+        parts.push(`${options.advanceIds.length} advance${options.advanceIds.length === 1 ? '' : 's'}`);
+      }
+      const summary = parts.join(', ') || 'selected entries';
+      await logAction(
+        'DELETE_PAYROLL',
+        'payrolls',
+        `selective_clear_${Date.now()}`,
+        `Selectively cleared ${summary} (${res.localCleared} local, ${res.cloudCleared} cloud)`
+      );
+      await refreshFromLocal();
+      if (res.cloudFailed > 0) {
+        notify(
+          `Cleared ${summary} locally (${res.cloudFailed} cloud delete(s) queued to retry when online).`,
+          'info'
+        );
+      } else {
+        notify(`Cleared ${summary}. Remaining records stay untouched.`, 'success');
+      }
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+      return {
+        localCleared: res.localCleared,
+        cloudCleared: res.cloudCleared,
+        cloudFailed: res.cloudFailed,
+      };
+    },
+    [isOnline, logAction, notify, refreshDraftPayrollsForEmployees, refreshFromLocal, role]
   );
 
   const recordSalaryPayment = useCallback(
@@ -1197,6 +1312,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             prevAdv?.clientUpdatedAt || 0
           );
         }
+        await refreshDraftPayrollsForEmployees(
+          [authoritativePayroll.employeeId],
+          undefined,
+          [authoritativePayroll.id]
+        );
       }
 
       // 4. Write immutable audit log
@@ -1216,7 +1336,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
       return outcome;
     },
-    [can, currentUserProfile, getAdminEmailsList, isOnline, logAction, notify, refreshFromLocal]
+    [can, currentUserProfile, getAdminEmailsList, isOnline, logAction, notify, refreshDraftPayrollsForEmployees, refreshFromLocal]
   );
 
   const reverseSalaryPayment = useCallback(
@@ -1617,6 +1737,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       deleteAdminInvite,
       updateAdminUser,
       clearAttendanceAndSalaryEntries,
+      clearSelectedPayrollEntries,
       clearAllWorkspaceData,
       signOut,
       getAdminEmailsList,
@@ -1677,6 +1798,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       deleteAdminInvite,
       updateAdminUser,
       clearAttendanceAndSalaryEntries,
+      clearSelectedPayrollEntries,
       clearAllWorkspaceData,
       signOut,
       getAdminEmailsList,

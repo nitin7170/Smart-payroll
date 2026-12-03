@@ -142,6 +142,7 @@ export const PayoutPlannerCard: React.FC<PayoutPlannerCardProps> = ({
           attendanceRecords: attendance,
           approvedLeaves: leaves,
           activeAdvances: advances,
+          existingPayrolls: payrolls,
           settings,
           referenceDateISO: todayISO,
           adminEmails: [],
