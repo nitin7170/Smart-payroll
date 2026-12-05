@@ -1,6 +1,11 @@
 {
   "name": "JAIN ATTENDANCE & PAYROLL",
   "description": "Production-grade offline-first Attendance and Payroll Management System with Firebase Cloud Sync, GPS & QR Attendance, Biometric Import, Automatic Salary Engine, PDF Payslips, and Role-Based Access Control.",
-  "requestFramePermissions": ["camera", "geolocation"],
-  "majorCapabilities": []
+  "requestFramePermissions": [
+    "camera",
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

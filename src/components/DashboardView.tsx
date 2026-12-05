@@ -15,6 +15,7 @@ import {
   Printer,
   QrCode,
   Settings,
+  ShieldAlert,
   Smartphone,
   UserPlus,
   Users,
@@ -23,7 +24,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { AttendanceRecord } from '../types/models';
-import { formatINR, formatShortDate, getTodayISO } from '../utils/calculations';
+import { diffDaysISO, formatINR, formatShortDate, getTodayISO } from '../utils/calculations';
 import {
   buildEmployeeCycleSchedules,
   calculatePayrollWithBreakdown,
@@ -130,6 +131,30 @@ export const DashboardView: React.FC = () => {
     const totalStaff = activeEmployees.length;
     return { present, absent, onLeave, unmarked, totalStaff };
   }, [todayAttendance, activeEmployees]);
+
+  // Urgent Driving License Expiry Alert Banner (only shown when >= 1 license is expired or expiring within 30 days)
+  const urgentDlAlertStats = useMemo(() => {
+    let expiredCount = 0;
+    let expiringSoonCount = 0;
+    let firstUrgentName = '';
+    for (const emp of activeEmployees) {
+      if (!emp.drivingLicenseExpiry?.trim()) continue;
+      const daysLeft = diffDaysISO(todayISO, emp.drivingLicenseExpiry.slice(0, 10));
+      if (daysLeft < 0) {
+        expiredCount += 1;
+        if (!firstUrgentName) firstUrgentName = emp.fullName;
+      } else if (daysLeft <= 30) {
+        expiringSoonCount += 1;
+        if (!firstUrgentName) firstUrgentName = emp.fullName;
+      }
+    }
+    return {
+      expiredCount,
+      expiringSoonCount,
+      total: expiredCount + expiringSoonCount,
+      firstUrgentName,
+    };
+  }, [activeEmployees, todayISO]);
 
   // Shared active employee current-cycle schedules
   const employeeSchedules = useMemo(
@@ -647,6 +672,60 @@ export const DashboardView: React.FC = () => {
         ))}
       </div>
 
+      {/* 2A. Urgent Driving License Expiry Alert Strip (hidden when all DLs are valid) */}
+      {role !== 'EMPLOYEE' && urgentDlAlertStats.total > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            const el = document.getElementById('compliance-expiry-radar');
+            if (el) {
+              el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            } else {
+              navigateTo('employees', { employeeSearch: urgentDlAlertStats.firstUrgentName });
+            }
+          }}
+          className={`w-full rounded-2xl border px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-left transition-colors ${
+            urgentDlAlertStats.expiredCount > 0
+              ? 'bg-rose-50/90 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/70 hover:bg-rose-100/70 dark:hover:bg-rose-950/55'
+              : 'bg-amber-50/90 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800/70 hover:bg-amber-100/70 dark:hover:bg-amber-950/55'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <ShieldAlert
+              className={`w-4 h-4 shrink-0 ${
+                urgentDlAlertStats.expiredCount > 0
+                  ? 'text-[#E11D48] dark:text-rose-400'
+                  : 'text-[#D97706] dark:text-amber-400'
+              }`}
+            />
+            <div className="min-w-0 text-xs leading-snug">
+              <span
+                className={`font-extrabold ${
+                  urgentDlAlertStats.expiredCount > 0
+                    ? 'text-[#9F1239] dark:text-rose-200'
+                    : 'text-[#92400E] dark:text-amber-200'
+                }`}
+              >
+                Driving License Alert:{' '}
+              </span>
+              <span className="font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
+                {urgentDlAlertStats.expiredCount > 0 &&
+                  `${urgentDlAlertStats.expiredCount} expired`}
+                {urgentDlAlertStats.expiredCount > 0 &&
+                  urgentDlAlertStats.expiringSoonCount > 0 &&
+                  ' · '}
+                {urgentDlAlertStats.expiringSoonCount > 0 &&
+                  `${urgentDlAlertStats.expiringSoonCount} expiring within 30 days`}
+              </span>
+            </div>
+          </div>
+          <span className="shrink-0 inline-flex items-center gap-0.5 text-[11px] font-extrabold text-[#1A85FF] dark:text-blue-400">
+            <span>Remind</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </span>
+        </button>
+      )}
+
       {/* 2B. Current Month Summary Card (Monthly Attendance % + Total Monthly Payroll Cost) */}
       <section
         aria-label={`${monthlySummary.monthLabel} Summary`}
@@ -910,6 +989,8 @@ export const DashboardView: React.FC = () => {
       {role !== 'EMPLOYEE' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 sm:gap-4 items-stretch">
           <ComplianceExpiryRadar
+            id="compliance-expiry-radar"
+            businessName={settings.businessName}
             employees={employees}
             todayISO={todayISO}
             onOpenEmployee={(query) =>

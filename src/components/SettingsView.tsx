@@ -300,6 +300,14 @@ export const SettingsView: React.FC = () => {
           100,
           Math.max(10, Math.round(Number(form.advanceRiskThresholdPct ?? 40) || 40))
         ),
+        pfEnabled: Boolean(form.pfEnabled),
+        pfEmployeeRatePct: Math.min(25, Math.max(0, Number(form.pfEmployeeRatePct ?? 12) || 0)),
+        pfEmployerRatePct: Math.min(25, Math.max(0, Number(form.pfEmployerRatePct ?? 12) || 0)),
+        pfWageCeiling: Math.min(100000, Math.max(0, Math.round(Number(form.pfWageCeiling ?? 15000) || 0))),
+        esiEnabled: Boolean(form.esiEnabled),
+        esiEmployeeRatePct: Math.min(10, Math.max(0, Number(form.esiEmployeeRatePct ?? 0.75) || 0)),
+        esiEmployerRatePct: Math.min(15, Math.max(0, Number(form.esiEmployerRatePct ?? 3.25) || 0)),
+        esiWageCeiling: Math.min(100000, Math.max(0, Math.round(Number(form.esiWageCeiling ?? 21000) || 0))),
       });
       if (canEditRates && dirtyOtEmployeeIds.length > 0) {
         await saveAllDirtyOvertimeRates();
@@ -389,9 +397,15 @@ export const SettingsView: React.FC = () => {
     },
     {
       id: 'payroll_policy',
-      title: 'Payroll Policy',
-      subtitle: 'Salary cycle, calculation & options',
-      badge: form.payrollCycleMode === 'fixed_day' ? `Day ${form.payrollCycleDay}` : 'Joining Date',
+      title: 'Payroll Policy & PF / ESI',
+      subtitle: 'Salary cycle, calculation, PF & ESI compliance',
+      badge: [
+        form.payrollCycleMode === 'fixed_day' ? `Day ${form.payrollCycleDay}` : 'Joining Date',
+        form.pfEnabled ? 'PF' : '',
+        form.esiEnabled ? 'ESI' : '',
+      ]
+        .filter(Boolean)
+        .join(' · '),
       iconBg: 'bg-[#FEF3C7] dark:bg-yellow-950/70',
       iconColor: 'text-[#CA8A04] dark:text-yellow-400',
       icon: Wallet,
@@ -1064,6 +1078,204 @@ export const SettingsView: React.FC = () => {
               <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                 Flags staff on the Payout Planner when active salary advances reach or exceed this share of monthly salary.
               </p>
+            </div>
+          </div>
+
+          {/* Optional PF (EPF) & ESI (ESIC) Statutory Compliance */}
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3.5">
+            <div>
+              <h3 className="font-display font-extrabold text-sm text-[#0F1F3D] dark:text-white">
+                Statutory Compliance — PF (EPF) &amp; ESI (ESIC)
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Off by default. Enable here and opt in eligible staff inside their Employee Profile (with UAN / ESIC IP No.) to automatically calculate PF &amp; ESI on payroll, payslips, and the monthly PF/ESI register.
+              </p>
+            </div>
+
+            {/* PF (EPF) Block */}
+            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-bold text-[#0F1F3D] dark:text-white text-xs sm:text-sm">
+                    Provident Fund (EPF)
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Standard India EPF: 12% Employee + 12% Employer capped at ₹15,000 basic wage (rounded to nearest ₹1)
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit}
+                    checked={Boolean(form.pfEnabled)}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        pfEnabled: e.target.checked,
+                        pfEmployeeRatePct: form.pfEmployeeRatePct ?? 12,
+                        pfEmployerRatePct: form.pfEmployerRatePct ?? 12,
+                        pfWageCeiling: form.pfWageCeiling ?? 15000,
+                      })
+                    }
+                    className="w-5 h-5 accent-[#0062E6] rounded"
+                  />
+                  <span className="font-bold text-xs text-[#0F1F3D] dark:text-white">
+                    {form.pfEnabled ? 'Enabled' : 'Off'}
+                  </span>
+                </label>
+              </div>
+
+              {form.pfEnabled && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                  <div>
+                    <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      Employee PF (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={25}
+                      step={0.25}
+                      disabled={!canEdit}
+                      value={form.pfEmployeeRatePct ?? 12}
+                      onChange={(e) =>
+                        setForm({ ...form, pfEmployeeRatePct: Math.max(0, Math.min(25, Number(e.target.value) || 0)) })
+                      }
+                      className="w-full px-3 py-2 font-mono text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      Employer PF (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={25}
+                      step={0.25}
+                      disabled={!canEdit}
+                      value={form.pfEmployerRatePct ?? 12}
+                      onChange={(e) =>
+                        setForm({ ...form, pfEmployerRatePct: Math.max(0, Math.min(25, Number(e.target.value) || 0)) })
+                      }
+                      className="w-full px-3 py-2 font-mono text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      PF Wage Ceiling (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100000}
+                      step={500}
+                      disabled={!canEdit}
+                      value={form.pfWageCeiling ?? 15000}
+                      onChange={(e) =>
+                        setForm({ ...form, pfWageCeiling: Math.max(0, Math.min(100000, Number(e.target.value) || 0)) })
+                      }
+                      className="w-full px-3 py-2 font-mono text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                    <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                      Set 0 for uncapped full earned basic
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* ESI (ESIC) Block */}
+            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-bold text-[#0F1F3D] dark:text-white text-xs sm:text-sm">
+                    Employees&apos; State Insurance (ESIC)
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Standard India ESIC: 0.75% Employee + 3.25% Employer for gross salary ≤ ₹21,000 (rounded up to next ₹1)
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit}
+                    checked={Boolean(form.esiEnabled)}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        esiEnabled: e.target.checked,
+                        esiEmployeeRatePct: form.esiEmployeeRatePct ?? 0.75,
+                        esiEmployerRatePct: form.esiEmployerRatePct ?? 3.25,
+                        esiWageCeiling: form.esiWageCeiling ?? 21000,
+                      })
+                    }
+                    className="w-5 h-5 accent-[#0062E6] rounded"
+                  />
+                  <span className="font-bold text-xs text-[#0F1F3D] dark:text-white">
+                    {form.esiEnabled ? 'Enabled' : 'Off'}
+                  </span>
+                </label>
+              </div>
+
+              {form.esiEnabled && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                  <div>
+                    <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      Employee ESI (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      step={0.05}
+                      disabled={!canEdit}
+                      value={form.esiEmployeeRatePct ?? 0.75}
+                      onChange={(e) =>
+                        setForm({ ...form, esiEmployeeRatePct: Math.max(0, Math.min(10, Number(e.target.value) || 0)) })
+                      }
+                      className="w-full px-3 py-2 font-mono text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      Employer ESI (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={15}
+                      step={0.05}
+                      disabled={!canEdit}
+                      value={form.esiEmployerRatePct ?? 3.25}
+                      onChange={(e) =>
+                        setForm({ ...form, esiEmployerRatePct: Math.max(0, Math.min(15, Number(e.target.value) || 0)) })
+                      }
+                      className="w-full px-3 py-2 font-mono text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
+                      ESI Eligibility Ceiling (₹)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100000}
+                      step={500}
+                      disabled={!canEdit}
+                      value={form.esiWageCeiling ?? 21000}
+                      onChange={(e) =>
+                        setForm({ ...form, esiWageCeiling: Math.max(0, Math.min(100000, Number(e.target.value) || 0)) })
+                      }
+                      className="w-full px-3 py-2 font-mono text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                    <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                      Staff earning above ceiling are automatically exempt (0 = no cap)
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

@@ -27,6 +27,7 @@ import {
   Languages,
   Layers,
   Lock,
+  MessageCircle,
   MoreVertical,
   Receipt,
   RefreshCw,
@@ -82,6 +83,7 @@ import { SalaryTemplatesScreen } from './payroll/SalaryTemplatesScreen';
 import { NetSalaryCalculatorModal } from './payroll/NetSalaryCalculatorModal';
 import { BonusIncrementPlannerScreen } from './payroll/BonusIncrementPlannerScreen';
 import { ClearPayrollModal } from './payroll/ClearPayrollModal';
+import { WhatsAppDispatchModal } from './payroll/WhatsAppDispatchModal';
 
 type OverviewTab = 'overview' | 'generate' | 'pending' | 'approved' | 'paid';
 type PayrollScreen = 'overview' | 'detail' | 'tools' | 'history' | 'templates' | 'bonus_planner';
@@ -204,6 +206,7 @@ export const PayrollView: React.FC = () => {
   const [clearPayrollModalOpen, setClearPayrollModalOpen] = useState(false);
   const [payslipSetupOpen, setPayslipSetupOpen] = useState(false);
   const [netCalcOpen, setNetCalcOpen] = useState(false);
+  const [whatsappQueueOpen, setWhatsappQueueOpen] = useState(false);
 
   // Screen navigation: 'overview' (default) -> 'detail' -> 'history' -> 'tools'
   const [screen, setScreen] = useState<PayrollScreen>('overview');
@@ -582,8 +585,23 @@ export const PayrollView: React.FC = () => {
         ? draftAdvance
         : record.advanceRecovery
       : calcResult.record.advanceRecovery;
+    const liveStatutoryDeductions = record
+      ? Math.round(
+          ((record.pfEmployeeDeduction || 0) + (record.esiEmployeeDeduction || 0)) * 100
+        ) / 100
+      : Math.round(
+          ((calcResult.record.pfEmployeeDeduction || 0) +
+            (calcResult.record.esiEmployeeDeduction || 0)) *
+            100
+        ) / 100;
     const liveTotalDeductions = record
-      ? Math.round((record.unpaidLeaveDeduction + effectiveAdvance + effectiveOther) * 100) / 100
+      ? Math.round(
+          (record.unpaidLeaveDeduction +
+            liveStatutoryDeductions +
+            effectiveAdvance +
+            effectiveOther) *
+            100
+        ) / 100
       : calcResult.record.totalDeductions;
     const liveBalance = record
       ? Math.round((record.grossEarnings - liveTotalDeductions) * 100) / 100
@@ -1197,6 +1215,24 @@ export const PayrollView: React.FC = () => {
                 : null
             }
             onClose={() => setNetCalcOpen(false)}
+            onNotify={notify}
+          />
+        )}
+        {whatsappQueueOpen && (
+          <WhatsAppDispatchModal
+            currentCycleRows={currentCycleRows.map((r) => ({
+              employee: r.employee,
+              payroll: r.payroll,
+              previewRecord: r.previewRecord,
+            }))}
+            allPayrolls={payrolls}
+            employees={employees}
+            salaryPayments={salaryPayments}
+            advances={advances}
+            attendance={attendance}
+            leaves={leaves}
+            settings={settings}
+            onClose={() => setWhatsappQueueOpen(false)}
             onNotify={notify}
           />
         )}
@@ -2450,6 +2486,28 @@ export const PayrollView: React.FC = () => {
                         </div>
                       </div>
 
+                      {(displayRecord.pfEmployeeDeduction || 0) > 0 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-600 dark:text-slate-300">
+                            PF Deduction (Employee {settings.pfEmployeeRatePct ?? 12}%)
+                          </span>
+                          <span className="font-mono font-semibold text-indigo-700 dark:text-indigo-300 tabular-nums">
+                            {formatINR(displayRecord.pfEmployeeDeduction || 0)}
+                          </span>
+                        </div>
+                      )}
+
+                      {(displayRecord.esiEmployeeDeduction || 0) > 0 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-600 dark:text-slate-300">
+                            ESI Deduction (Employee {settings.esiEmployeeRatePct ?? 0.75}%)
+                          </span>
+                          <span className="font-mono font-semibold text-teal-700 dark:text-teal-300 tabular-nums">
+                            {formatINR(displayRecord.esiEmployeeDeduction || 0)}
+                          </span>
+                        </div>
+                      )}
+
                       {displayRecord.unpaidLeaveDeduction > 0 && (
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-slate-600 dark:text-slate-300">
@@ -2457,6 +2515,25 @@ export const PayrollView: React.FC = () => {
                           </span>
                           <span className="font-mono font-semibold text-rose-700 dark:text-rose-300">
                             {formatINR(displayRecord.unpaidLeaveDeduction)}
+                          </span>
+                        </div>
+                      )}
+
+                      {((displayRecord.pfEmployerContribution || 0) > 0 ||
+                        (displayRecord.esiEmployerContribution || 0) > 0) && (
+                        <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-1">
+                          <span>Employer Statutory Share (Not deducted):</span>
+                          <span className="font-mono font-bold tabular-nums text-slate-800 dark:text-slate-100">
+                            {(displayRecord.pfEmployerContribution || 0) > 0
+                              ? `PF ${formatINR(displayRecord.pfEmployerContribution || 0)}`
+                              : ''}
+                            {(displayRecord.pfEmployerContribution || 0) > 0 &&
+                            (displayRecord.esiEmployerContribution || 0) > 0
+                              ? ' · '
+                              : ''}
+                            {(displayRecord.esiEmployerContribution || 0) > 0
+                              ? `ESI ${formatINR(displayRecord.esiEmployerContribution || 0)}`
+                              : ''}
                           </span>
                         </div>
                       )}
@@ -2503,6 +2580,26 @@ export const PayrollView: React.FC = () => {
                           {formatINR(effectiveOther)}
                         </span>
                       </div>
+                      {(displayRecord.pfEmployeeDeduction || 0) > 0 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-700 dark:text-slate-200">
+                            PF Deduction (Employee {settings.pfEmployeeRatePct ?? 12}%)
+                          </span>
+                          <span className="font-mono tabular-nums font-semibold text-indigo-700 dark:text-indigo-300">
+                            {formatINR(displayRecord.pfEmployeeDeduction || 0)}
+                          </span>
+                        </div>
+                      )}
+                      {(displayRecord.esiEmployeeDeduction || 0) > 0 && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-700 dark:text-slate-200">
+                            ESI Deduction (Employee {settings.esiEmployeeRatePct ?? 0.75}%)
+                          </span>
+                          <span className="font-mono tabular-nums font-semibold text-teal-700 dark:text-teal-300">
+                            {formatINR(displayRecord.esiEmployeeDeduction || 0)}
+                          </span>
+                        </div>
+                      )}
                       {displayRecord.unpaidLeaveDeduction > 0 && (
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium text-slate-700 dark:text-slate-200">
@@ -2510,6 +2607,24 @@ export const PayrollView: React.FC = () => {
                           </span>
                           <span className="font-mono tabular-nums font-semibold text-rose-700 dark:text-rose-300">
                             {formatINR(displayRecord.unpaidLeaveDeduction)}
+                          </span>
+                        </div>
+                      )}
+                      {((displayRecord.pfEmployerContribution || 0) > 0 ||
+                        (displayRecord.esiEmployerContribution || 0) > 0) && (
+                        <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 px-2.5 py-1.5 text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-1">
+                          <span>Employer Statutory Share (Not deducted):</span>
+                          <span className="font-mono font-bold tabular-nums text-slate-800 dark:text-slate-100">
+                            {(displayRecord.pfEmployerContribution || 0) > 0
+                              ? `PF ${formatINR(displayRecord.pfEmployerContribution || 0)}`
+                              : ''}
+                            {(displayRecord.pfEmployerContribution || 0) > 0 &&
+                            (displayRecord.esiEmployerContribution || 0) > 0
+                              ? ' · '
+                              : ''}
+                            {(displayRecord.esiEmployerContribution || 0) > 0
+                              ? `ESI ${formatINR(displayRecord.esiEmployerContribution || 0)}`
+                              : ''}
                           </span>
                         </div>
                       )}
@@ -3312,6 +3427,22 @@ export const PayrollView: React.FC = () => {
                         <span>Other Deductions</span>
                         <span className="font-mono">{formatINR(effectiveOther)}</span>
                       </div>
+                      {(displayRecord.pfEmployeeDeduction || 0) > 0 && (
+                        <div className="flex justify-between text-slate-700 dark:text-slate-300">
+                          <span>PF (Employee {settings.pfEmployeeRatePct ?? 12}%)</span>
+                          <span className="font-mono">
+                            {formatINR(displayRecord.pfEmployeeDeduction || 0)}
+                          </span>
+                        </div>
+                      )}
+                      {(displayRecord.esiEmployeeDeduction || 0) > 0 && (
+                        <div className="flex justify-between text-slate-700 dark:text-slate-300">
+                          <span>ESI (Employee {settings.esiEmployeeRatePct ?? 0.75}%)</span>
+                          <span className="font-mono">
+                            {formatINR(displayRecord.esiEmployeeDeduction || 0)}
+                          </span>
+                        </div>
+                      )}
                       {displayRecord.unpaidLeaveDeduction > 0 && (
                         <div className="flex justify-between text-slate-700 dark:text-slate-300">
                           <span>Unpaid Leave Deduction</span>
@@ -3322,6 +3453,24 @@ export const PayrollView: React.FC = () => {
                         <span>Total Deductions</span>
                         <span className="font-mono">− {formatINR(liveTotalDeductions)}</span>
                       </div>
+                      {((displayRecord.pfEmployerContribution || 0) > 0 ||
+                        (displayRecord.esiEmployerContribution || 0) > 0) && (
+                        <div className="pt-1 text-[11px] text-slate-600 dark:text-slate-300">
+                          Employer Statutory Share (paid by agency):{' '}
+                          <strong className="font-mono">
+                            {(displayRecord.pfEmployerContribution || 0) > 0
+                              ? `PF ${formatINR(displayRecord.pfEmployerContribution || 0)}`
+                              : ''}
+                            {(displayRecord.pfEmployerContribution || 0) > 0 &&
+                            (displayRecord.esiEmployerContribution || 0) > 0
+                              ? ' · '
+                              : ''}
+                            {(displayRecord.esiEmployerContribution || 0) > 0
+                              ? `ESI ${formatINR(displayRecord.esiEmployerContribution || 0)}`
+                              : ''}
+                          </strong>
+                        </div>
+                      )}
                     </div>
 
                     {/* Step 4 Final Answer */}
@@ -3471,6 +3620,18 @@ export const PayrollView: React.FC = () => {
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Clear</span>
+            </button>
+          )}
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => setWhatsappQueueOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold shadow-2xs hover:bg-emerald-100/80 dark:hover:bg-emerald-950 transition whitespace-nowrap"
+              title="Bulk dispatch monthly payslips, payment receipts & advance summaries via WhatsApp"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">WhatsApp Queue</span>
+              <span className="sm:hidden">WhatsApp</span>
             </button>
           )}
           <button

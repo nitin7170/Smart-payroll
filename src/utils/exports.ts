@@ -108,6 +108,19 @@ export function generatePayslipPDF(
         : '—',
     ]);
   }
+  if (
+    employee?.uanNumber?.trim() ||
+    employee?.esicNumber?.trim() ||
+    (payroll.pfEmployeeDeduction || 0) > 0 ||
+    (payroll.esiEmployeeDeduction || 0) > 0
+  ) {
+    empDetailRows.push([
+      'EPF UAN No.',
+      employee?.uanNumber?.trim() || '—',
+      'ESIC IP No.',
+      employee?.esicNumber?.trim() || '—',
+    ]);
+  }
   empDetailRows.push([
     'Payment Status',
     payroll.status.toUpperCase(),
@@ -184,10 +197,23 @@ export function generatePayslipPDF(
   }
 
   const deductionRows: [string, string][] = [];
-  const combinedOtherDeductions =
-    Math.round(((payroll.otherDeductions || 0) + (payroll.advanceRecovery || 0)) * 100) / 100;
-  if (combinedOtherDeductions > 0) {
-    deductionRows.push(['Other Deductions', formatINRPlain(combinedOtherDeductions)]);
+  if ((payroll.pfEmployeeDeduction || 0) > 0) {
+    deductionRows.push([
+      `Employee PF (EPF ${settings.pfEmployeeRatePct ?? 12}%)`,
+      formatINRPlain(payroll.pfEmployeeDeduction || 0),
+    ]);
+  }
+  if ((payroll.esiEmployeeDeduction || 0) > 0) {
+    deductionRows.push([
+      `Employee ESI (ESIC ${settings.esiEmployeeRatePct ?? 0.75}%)`,
+      formatINRPlain(payroll.esiEmployeeDeduction || 0),
+    ]);
+  }
+  if ((payroll.advanceRecovery || 0) > 0) {
+    deductionRows.push(['Salary Advance Recovery', formatINRPlain(payroll.advanceRecovery)]);
+  }
+  if ((payroll.otherDeductions || 0) > 0) {
+    deductionRows.push(['Other Deductions', formatINRPlain(payroll.otherDeductions)]);
   }
   if (payroll.unpaidLeaveDeduction > 0) {
     deductionRows.push(['Unpaid Leave / Absent Deduction', formatINRPlain(payroll.unpaidLeaveDeduction)]);
@@ -284,9 +310,26 @@ export function generatePayslipPDF(
     );
 
   let nextSectionY = afterEarnY + 30;
+  const erPf = payroll.pfEmployerContribution || 0;
+  const erEsi = payroll.esiEmployerContribution || 0;
+  if (erPf > 0 || erEsi > 0) {
+    const parts: string[] = [];
+    if (erPf > 0) parts.push(`Employer EPF (${settings.pfEmployerRatePct ?? 12}%): ${formatINRPlain(erPf)}`);
+    if (erEsi > 0) parts.push(`Employer ESIC (${settings.esiEmployerRatePct ?? 3.25}%): ${formatINRPlain(erEsi)}`);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      sanitizePdfText(`Employer Statutory Contributions (not deducted from salary): ${parts.join('  |  ')}`),
+      14,
+      afterEarnY + 29
+    );
+    nextSectionY = afterEarnY + 35;
+  }
+
   if (hasCompanyBank) {
     autoTable(doc, {
-      startY: afterEarnY + 29,
+      startY: nextSectionY,
       theme: 'grid',
       headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 8.5 },
       styles: { fontSize: 8, cellPadding: 2.2, textColor: [30, 41, 59], lineColor: [226, 232, 240] },
@@ -1014,3 +1057,786 @@ export async function parseBiometricFile(params: {
     };
   });
 }
+
+// ============================================================================
+// 6. FULL-YEAR EMPLOYEE PASSBOOK (FY Apr-Mar / CY Jan-Dec) & OFFICIAL CERTIFICATES
+// ============================================================================
+
+export type AnnualPassbookPeriodType = 'financial_year' | 'calendar_year';
+
+export interface AnnualPassbookSummary {
+  periodLabel: string;
+  startISO: string;
+  endISO: string;
+  payrolls: PayrollRecord[];
+  payments: SalaryPayment[];
+  advances: SalaryAdvance[];
+  loggedPresentDays: number;
+  loggedHalfDays: number;
+  loggedAbsentDays: number;
+  totalPayCycles: number;
+  totalPayableDays: number;
+  totalGrossEarned: number;
+  totalPfEmployee: number;
+  totalEsiEmployee: number;
+  totalPfEmployer: number;
+  totalEsiEmployer: number;
+  totalAdvanceRecovered: number;
+  totalOtherDeductions: number;
+  totalDeductions: number;
+  totalNetSalary: number;
+  totalAdvancesGiven: number;
+  totalSalaryDisbursed: number;
+  closingBalance: number;
+}
+
+function round2Export(val: number): number {
+  return Math.round((Number.isFinite(val) ? val : 0) * 100) / 100;
+}
+
+export function computeAnnualPassbookData(params: {
+  employee: Employee;
+  payrolls: PayrollRecord[];
+  salaryPayments: SalaryPayment[];
+  advances: SalaryAdvance[];
+  attendance: AttendanceRecord[];
+  periodType: AnnualPassbookPeriodType;
+  yearStart: number;
+}): AnnualPassbookSummary {
+  const { employee, payrolls, salaryPayments, advances, attendance, periodType, yearStart } = params;
+
+  const startISO =
+    periodType === 'financial_year' ? `${yearStart}-04-01` : `${yearStart}-01-01`;
+  const endISO =
+    periodType === 'financial_year' ? `${yearStart + 1}-03-31` : `${yearStart}-12-31`;
+  const periodLabel =
+    periodType === 'financial_year'
+      ? `FY ${yearStart}-${String(yearStart + 1).slice(-2)} (Apr ${yearStart} - Mar ${yearStart + 1})`
+      : `Calendar Year ${yearStart} (Jan ${yearStart} - Dec ${yearStart})`;
+
+  const periodPayrolls = payrolls
+    .filter((p) => {
+      if (p.employeeId !== employee.id) return false;
+      const anchor = p.payrollStartDate || (p.month ? `${p.month}-01` : '');
+      return anchor >= startISO && anchor <= endISO;
+    })
+    .sort((a, b) =>
+      (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
+    );
+
+  const periodPayments = salaryPayments
+    .filter(
+      (p) =>
+        p.employeeId === employee.id &&
+        p.status !== 'reversed' &&
+        p.paymentDate >= startISO &&
+        p.paymentDate <= endISO
+    )
+    .sort((a, b) => a.paymentDate.localeCompare(b.paymentDate));
+
+  const periodAdvances = advances
+    .filter(
+      (a) =>
+        a.employeeId === employee.id &&
+        a.advanceDate >= startISO &&
+        a.advanceDate <= endISO
+    )
+    .sort((a, b) => a.advanceDate.localeCompare(b.advanceDate));
+
+  const periodAtt = attendance.filter(
+    (a) => a.employeeId === employee.id && a.date >= startISO && a.date <= endISO
+  );
+
+  let loggedPresentDays = 0;
+  let loggedHalfDays = 0;
+  let loggedAbsentDays = 0;
+  for (const a of periodAtt) {
+    if (a.status === 'present') loggedPresentDays += 1;
+    else if (a.status === 'half_day') loggedHalfDays += 1;
+    else if (a.status === 'absent') loggedAbsentDays += 1;
+  }
+
+  let totalPayableDays = 0;
+  let totalGrossEarned = 0;
+  let totalPfEmployee = 0;
+  let totalEsiEmployee = 0;
+  let totalPfEmployer = 0;
+  let totalEsiEmployer = 0;
+  let totalAdvanceRecovered = 0;
+  let totalOtherDeductions = 0;
+  let totalDeductions = 0;
+  let totalNetSalary = 0;
+
+  const paymentPayrollIds = new Set(periodPayments.map((p) => p.payrollId));
+  let legacyPaidFallback = 0;
+
+  for (const p of periodPayrolls) {
+    totalPayableDays += p.payableWorkingDays || 0;
+    totalGrossEarned += p.grossEarnings || 0;
+    totalPfEmployee += p.pfEmployeeDeduction || 0;
+    totalEsiEmployee += p.esiEmployeeDeduction || 0;
+    totalPfEmployer += p.pfEmployerContribution || 0;
+    totalEsiEmployer += p.esiEmployerContribution || 0;
+    totalAdvanceRecovered += p.advanceRecovery || 0;
+    totalOtherDeductions += (p.otherDeductions || 0) + (p.unpaidLeaveDeduction || 0);
+    totalDeductions += p.totalDeductions || 0;
+    totalNetSalary += p.netSalary || 0;
+
+    if (p.status === 'paid' && !paymentPayrollIds.has(p.id) && p.netSalary > 0) {
+      legacyPaidFallback += p.netSalary;
+    }
+  }
+
+  const totalAdvancesGiven = round2Export(
+    periodAdvances.reduce((s, a) => s + (a.amount || 0), 0)
+  );
+  const directSalaryPaid = round2Export(
+    periodPayments.reduce((s, p) => s + (p.amountPaid || 0), 0)
+  );
+  const totalSalaryDisbursed = round2Export(directSalaryPaid + legacyPaidFallback);
+  const closingBalance = round2Export(totalNetSalary - totalSalaryDisbursed);
+
+  return {
+    periodLabel,
+    startISO,
+    endISO,
+    payrolls: periodPayrolls,
+    payments: periodPayments,
+    advances: periodAdvances,
+    loggedPresentDays,
+    loggedHalfDays,
+    loggedAbsentDays,
+    totalPayCycles: periodPayrolls.length,
+    totalPayableDays: round2Export(totalPayableDays),
+    totalGrossEarned: round2Export(totalGrossEarned),
+    totalPfEmployee: round2Export(totalPfEmployee),
+    totalEsiEmployee: round2Export(totalEsiEmployee),
+    totalPfEmployer: round2Export(totalPfEmployer),
+    totalEsiEmployer: round2Export(totalEsiEmployer),
+    totalAdvanceRecovered: round2Export(totalAdvanceRecovered),
+    totalOtherDeductions: round2Export(totalOtherDeductions),
+    totalDeductions: round2Export(totalDeductions),
+    totalNetSalary: round2Export(totalNetSalary),
+    totalAdvancesGiven,
+    totalSalaryDisbursed,
+    closingBalance,
+  };
+}
+
+export function generateEmployeeAnnualPassbookPDF(params: {
+  employee: Employee;
+  settings: BusinessSettings;
+  payrolls: PayrollRecord[];
+  salaryPayments: SalaryPayment[];
+  advances: SalaryAdvance[];
+  attendance: AttendanceRecord[];
+  periodType: AnnualPassbookPeriodType;
+  yearStart: number;
+}): void {
+  const { employee, settings, periodType, yearStart } = params;
+  const data = computeAnnualPassbookData(params);
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+
+  // Header Banner
+  doc.setFillColor(11, 25, 44);
+  doc.rect(0, 0, pageWidth, 36, 'F');
+  doc.setFillColor(5, 150, 105);
+  doc.rect(0, 36, pageWidth, 2, 'F');
+
+  const effectiveLogoUrl = (settings.payslipLogoUrl || settings.businessLogoUrl || '').trim();
+  const effectiveAddress = (
+    settings.payslipAddress ||
+    settings.officeAddress ||
+    'Authorized Annual Statement'
+  ).trim();
+
+  let textStartX = 14;
+  if (effectiveLogoUrl && effectiveLogoUrl.startsWith('data:image/')) {
+    try {
+      const format = effectiveLogoUrl.includes('image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(effectiveLogoUrl, format, 14, 7, 21, 21);
+      textStartX = 39;
+    } catch {
+      // Ignore invalid logo data URL
+    }
+  }
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.text(sanitizePdfText(settings.businessName.toUpperCase()), textStartX, 14.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(203, 213, 225);
+  const addrLines = doc
+    .splitTextToSize(sanitizePdfText(effectiveAddress), Math.max(55, pageWidth - textStartX - 68))
+    .slice(0, 2);
+  doc.text(addrLines, textStartX, 20.5);
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.text('ANNUAL PASSBOOK', pageWidth - 14, 14.5, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(
+    sanitizePdfText(
+      periodType === 'financial_year'
+        ? `FY ${yearStart}-${String(yearStart + 1).slice(-2)}`
+        : `CY ${yearStart}`
+    ),
+    pageWidth - 14,
+    21,
+    { align: 'right' }
+  );
+  doc.setFontSize(7.8);
+  doc.text(
+    `${formatDateDDMMYYYY(data.startISO)} to ${formatDateDDMMYYYY(data.endISO)}`,
+    pageWidth - 14,
+    27.5,
+    { align: 'right' }
+  );
+
+  // Employee Profile & Statutory IDs
+  const empRows: string[][] = [
+    ['Employee Name', employee.fullName, 'Employee Code', employee.employeeCode],
+    ['Designation', employee.designation || '-', 'Department', employee.department || '-'],
+    ['Joining Date', formatDateDDMMYYYY(employee.joiningDate || ''), 'Mobile', employee.mobile || '-'],
+    [
+      'Base Pay',
+      employee.monthlySalary > 0
+        ? `${formatINRPlain(employee.monthlySalary)} / month`
+        : `${formatINRPlain(employee.dailyWage)} / day`,
+      'Bank / UPI',
+      employee.bankAccountNumber
+        ? `${employee.bankName || ''} ${employee.bankAccountNumber}`.trim()
+        : employee.upiId || '-',
+    ],
+  ];
+  if (employee.uanNumber?.trim() || employee.esicNumber?.trim() || employee.panNumber?.trim()) {
+    empRows.push([
+      'EPF UAN / PAN',
+      [employee.uanNumber?.trim() ? `UAN: ${employee.uanNumber.trim()}` : '', employee.panNumber?.trim() ? `PAN: ${employee.panNumber.trim()}` : '']
+        .filter(Boolean)
+        .join(' | ') || '-',
+      'ESIC IP No.',
+      employee.esicNumber?.trim() || '-',
+    ]);
+  }
+
+  autoTable(doc, {
+    startY: 43,
+    theme: 'grid',
+    headStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold', fontSize: 8.5 },
+    styles: { fontSize: 8.2, cellPadding: 2.2, textColor: [30, 41, 59], lineColor: [226, 232, 240] },
+    head: [['Employee Information', '', 'Employment & Statutory Profile', '']],
+    body: empRows.map((r) => r.map((c) => sanitizePdfText(c))),
+    columnStyles: {
+      0: { fontStyle: 'bold', cellWidth: 32, fillColor: [248, 250, 252] },
+      1: { cellWidth: 59 },
+      2: { fontStyle: 'bold', cellWidth: 32, fillColor: [248, 250, 252] },
+      3: { cellWidth: 59 },
+    },
+  });
+
+  const afterProfileY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 5;
+
+  // Annual Summary KPI Table
+  const summaryRows: string[][] = [
+    [
+      'Payroll Cycles Recorded',
+      `${data.totalPayCycles} cycles (${data.totalPayableDays} payable days)`,
+      'Gross Earnings (YTD)',
+      formatINRPlain(data.totalGrossEarned),
+    ],
+    [
+      'Employee PF / ESI Deducted',
+      `${formatINRPlain(data.totalPfEmployee)} / ${formatINRPlain(data.totalEsiEmployee)}`,
+      'Employer PF / ESI Share',
+      `${formatINRPlain(data.totalPfEmployer)} / ${formatINRPlain(data.totalEsiEmployer)}`,
+    ],
+    [
+      'Advances Disbursed (Period)',
+      formatINRPlain(data.totalAdvancesGiven),
+      'Advances Recovered in Payroll',
+      formatINRPlain(data.totalAdvanceRecovered),
+    ],
+    [
+      'Net Salary Earned (YTD)',
+      formatINRPlain(data.totalNetSalary),
+      'Total Salary Disbursed',
+      formatINRPlain(data.totalSalaryDisbursed),
+    ],
+    [
+      'Logged Attendance (P / H / A)',
+      `${data.loggedPresentDays}P / ${data.loggedHalfDays}H / ${data.loggedAbsentDays}A`,
+      data.closingBalance < 0 ? 'Closing Balance (Extra Paid)' : 'Closing Balance (Due)',
+      formatINRPlain(Math.abs(data.closingBalance)),
+    ],
+  ];
+
+  autoTable(doc, {
+    startY: afterProfileY,
+    theme: 'grid',
+    headStyles: { fillColor: [11, 25, 44], textColor: [255, 255, 255], fontSize: 8.5 },
+    styles: { fontSize: 8.2, cellPadding: 2.3, textColor: [30, 41, 59], lineColor: [226, 232, 240] },
+    head: [[`Annual Financial Summary (${sanitizePdfText(data.periodLabel)})`, '', '', '']],
+    body: summaryRows.map((r) => r.map((c) => sanitizePdfText(c))),
+    columnStyles: {
+      0: { fontStyle: 'bold', cellWidth: 48, fillColor: [248, 250, 252] },
+      1: { cellWidth: 43 },
+      2: { fontStyle: 'bold', cellWidth: 48, fillColor: [248, 250, 252] },
+      3: { cellWidth: 43, halign: 'right', fontStyle: 'bold' },
+    },
+  });
+
+  const afterSummaryY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 6;
+
+  // Table 1: Month-by-Month Payroll Ledger
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text('1. Monthly Payroll Ledger', 14, afterSummaryY);
+
+  const payrollBody: unknown[][] =
+    data.payrolls.length > 0
+      ? data.payrolls.map((p) => [
+          sanitizePdfText(getPayrollPeriodLabel(p)),
+          String(p.payableWorkingDays),
+          formatINRPlain(p.grossEarnings),
+          formatINRPlain((p.pfEmployeeDeduction || 0) + (p.esiEmployeeDeduction || 0)),
+          formatINRPlain(p.advanceRecovery || 0),
+          formatINRPlain((p.otherDeductions || 0) + (p.unpaidLeaveDeduction || 0)),
+          formatINRPlain(p.netSalary),
+          p.status.replace(/_/g, ' ').toUpperCase(),
+        ])
+      : [['No payroll statements generated in this period', '-', '-', '-', '-', '-', '-', '-']];
+
+  if (data.payrolls.length > 0) {
+    payrollBody.push([
+      { content: 'TOTAL', styles: { fontStyle: 'bold', fillColor: [241, 245, 249] } },
+      { content: String(data.totalPayableDays), styles: { fontStyle: 'bold', fillColor: [241, 245, 249], halign: 'right' } },
+      { content: formatINRPlain(data.totalGrossEarned), styles: { fontStyle: 'bold', fillColor: [241, 245, 249], halign: 'right' } },
+      { content: formatINRPlain(data.totalPfEmployee + data.totalEsiEmployee), styles: { fontStyle: 'bold', fillColor: [241, 245, 249], halign: 'right' } },
+      { content: formatINRPlain(data.totalAdvanceRecovered), styles: { fontStyle: 'bold', fillColor: [241, 245, 249], halign: 'right' } },
+      { content: formatINRPlain(data.totalOtherDeductions), styles: { fontStyle: 'bold', fillColor: [241, 245, 249], halign: 'right' } },
+      { content: formatINRPlain(data.totalNetSalary), styles: { fontStyle: 'bold', fillColor: [241, 245, 249], halign: 'right' } },
+      { content: '', styles: { fillColor: [241, 245, 249] } },
+    ]);
+  }
+
+  autoTable(doc, {
+    startY: afterSummaryY + 2.5,
+    theme: 'grid',
+    headStyles: { fillColor: [11, 25, 44], textColor: [255, 255, 255], fontSize: 7.5 },
+    styles: { fontSize: 7.4, cellPadding: 2, textColor: [30, 41, 59], lineColor: [226, 232, 240] },
+    head: [['Pay Period', 'Days', 'Gross', 'PF+ESI', 'Adv. Rec.', 'Other Ded.', 'Net Salary', 'Status']],
+    body: payrollBody as never,
+    columnStyles: {
+      1: { halign: 'right' },
+      2: { halign: 'right' },
+      3: { halign: 'right' },
+      4: { halign: 'right' },
+      5: { halign: 'right' },
+      6: { halign: 'right', fontStyle: 'bold' },
+    },
+  });
+
+  const afterLedgerY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
+
+  // Table 2: Disbursements & Advances Transaction Log
+  const txRows: Array<{ date: string; type: string; detail: string; mode: string; amount: string }> = [
+    ...data.payments.map((p) => ({
+      date: p.paymentDate,
+      type: 'Salary Payment',
+      detail: `${p.receiptNumber}${p.transactionRef ? ` (${p.transactionRef})` : ''}`,
+      mode: getPaymentMethodLabel(p.paymentMethod),
+      amount: formatINRPlain(p.amountPaid),
+    })),
+    ...data.advances.map((a) => ({
+      date: a.advanceDate,
+      type: 'Salary Advance',
+      detail: `${a.reason || 'Advance'} (${a.status === 'settled' ? 'Settled' : `Bal ${formatINRPlain(a.outstandingBalance)}`})`,
+      mode: 'Advance',
+      amount: formatINRPlain(a.amount),
+    })),
+  ].sort((a, b) => a.date.localeCompare(b.date));
+
+  let startTxY = afterLedgerY;
+  if (startTxY > 245) {
+    doc.addPage();
+    startTxY = 18;
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text('2. Disbursement & Advance Transaction History', 14, startTxY);
+
+  autoTable(doc, {
+    startY: startTxY + 2.5,
+    theme: 'grid',
+    headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontSize: 7.5 },
+    styles: { fontSize: 7.5, cellPadding: 2, textColor: [30, 41, 59], lineColor: [226, 232, 240] },
+    head: [['Date', 'Transaction Type', 'Reference / Remarks', 'Mode', 'Amount']],
+    body:
+      txRows.length > 0
+        ? txRows.map((t) => [
+            formatDateDDMMYYYY(t.date),
+            t.type,
+            sanitizePdfText(t.detail),
+            sanitizePdfText(t.mode),
+            t.amount,
+          ])
+        : [['-', 'No disbursements or advances recorded in this period', '-', '-', '-']],
+    columnStyles: {
+      4: { halign: 'right', fontStyle: 'bold' },
+    },
+  });
+
+  // Signatures on final page
+  const finalY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 14;
+  let sigY = finalY;
+  if (sigY > 268) {
+    doc.addPage();
+    sigY = 30;
+  }
+
+  doc.setDrawColor(148, 163, 184);
+  doc.line(14, sigY, 74, sigY);
+  doc.line(pageWidth - 74, sigY, pageWidth - 14, sigY);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Authorized Signatory (Employer)', 14, sigY + 5);
+  doc.text('Employee Signature', pageWidth - 14, sigY + 5, { align: 'right' });
+
+  doc.setFontSize(7.5);
+  doc.setTextColor(148, 163, 184);
+  doc.text(
+    sanitizePdfText(
+      `Generated via ${settings.businessName} | ${data.periodLabel} | Generated on ${formatDateDDMMYYYY(
+        new Date().toISOString().slice(0, 10)
+      )}`
+    ),
+    pageWidth / 2,
+    287,
+    { align: 'center' }
+  );
+
+  const safeCode = (employee.employeeCode || employee.id).replace(/[^a-zA-Z0-9_-]/g, '');
+  const tag =
+    periodType === 'financial_year'
+      ? `FY${yearStart}-${String(yearStart + 1).slice(-2)}`
+      : `CY${yearStart}`;
+  doc.save(`AnnualPassbook_${safeCode}_${tag}.pdf`);
+}
+
+export type EmployeeCertificateType = 'salary_certificate' | 'experience_letter';
+
+export function generateEmployeeCertificatePDF(params: {
+  type: EmployeeCertificateType;
+  employee: Employee;
+  settings: BusinessSettings;
+  payrolls: PayrollRecord[];
+  purpose?: string;
+  includeRecentSalaryTable?: boolean;
+  employmentStatus?: 'currently_employed' | 'relieved';
+  relievingDate?: string;
+  remarks?: string;
+  issueDate?: string;
+}): void {
+  const {
+    type,
+    employee,
+    settings,
+    payrolls,
+    purpose = 'Official Verification / Bank Purpose',
+    includeRecentSalaryTable = true,
+    employmentStatus = employee.status === 'active' ? 'currently_employed' : 'relieved',
+    relievingDate = '',
+    remarks = '',
+    issueDate = new Date().toISOString().slice(0, 10),
+  } = params;
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const marginX = 18;
+  const contentWidth = pageWidth - marginX * 2;
+
+  // Official Agency Letterhead Banner
+  doc.setFillColor(11, 25, 44);
+  doc.rect(0, 0, pageWidth, 34, 'F');
+  doc.setFillColor(5, 150, 105);
+  doc.rect(0, 34, pageWidth, 2, 'F');
+
+  const effectiveLogoUrl = (settings.payslipLogoUrl || settings.businessLogoUrl || '').trim();
+  const effectiveAddress = (
+    settings.payslipAddress ||
+    settings.officeAddress ||
+    ''
+  ).trim();
+
+  let textStartX = marginX;
+  if (effectiveLogoUrl && effectiveLogoUrl.startsWith('data:image/')) {
+    try {
+      const format = effectiveLogoUrl.includes('image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(effectiveLogoUrl, format, marginX, 6.5, 20, 20);
+      textStartX = marginX + 25;
+    } catch {
+      // Ignore invalid logo
+    }
+  }
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.text(sanitizePdfText(settings.businessName.toUpperCase()), textStartX, 15);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.8);
+  doc.setTextColor(203, 213, 225);
+  if (effectiveAddress) {
+    const lines = doc.splitTextToSize(sanitizePdfText(effectiveAddress), pageWidth - textStartX - marginX).slice(0, 2);
+    doc.text(lines, textStartX, 21.5);
+  }
+
+  // Reference Number & Issue Date Row
+  const refPrefix = type === 'salary_certificate' ? 'SAL' : 'EXP';
+  const refNo = `REF/${refPrefix}/${issueDate.slice(0, 4)}/${employee.employeeCode || employee.id}`;
+  doc.setTextColor(51, 65, 85);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text(sanitizePdfText(`Ref. No.: ${refNo}`), marginX, 46);
+  doc.text(`Date: ${formatDateDDMMYYYY(issueDate)}`, pageWidth - marginX, 46, { align: 'right' });
+
+  // Formal Title
+  doc.setTextColor(11, 25, 44);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13.5);
+  doc.text('TO WHOMSOEVER IT MAY CONCERN', pageWidth / 2, 60, { align: 'center' });
+  doc.setDrawColor(11, 25, 44);
+  doc.setLineWidth(0.5);
+  doc.line(pageWidth / 2 - 44, 62, pageWidth / 2 + 44, 62);
+
+  doc.setFontSize(10.5);
+  doc.setTextColor(5, 150, 105);
+  doc.text(
+    type === 'salary_certificate'
+      ? 'SALARY & EMPLOYMENT CERTIFICATE'
+      : 'EXPERIENCE & SERVICE CERTIFICATE',
+    pageWidth / 2,
+    69,
+    { align: 'center' }
+  );
+
+  let cursorY = 82;
+  doc.setTextColor(30, 41, 59);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10.5);
+
+  const joiningFormatted = employee.joiningDate
+    ? formatDateDDMMYYYY(employee.joiningDate)
+    : 'the date of joining';
+  const roleDesc = [employee.designation, employee.department].filter(Boolean).join(' - ') || 'Staff Member';
+
+  const writeParagraph = (text: string, gapAfter = 6) => {
+    const wrapped = doc.splitTextToSize(sanitizePdfText(text), contentWidth);
+    doc.text(wrapped, marginX, cursorY, { lineHeightFactor: 1.45 });
+    cursorY += wrapped.length * 5.8 + gapAfter;
+  };
+
+  if (type === 'salary_certificate') {
+    const payPhrase =
+      employee.monthlySalary > 0
+        ? `a gross monthly salary of ${formatINRPlain(employee.monthlySalary)} (${numberToIndianWords(
+            employee.monthlySalary
+          )})`
+        : `a daily wage rate of ${formatINRPlain(employee.dailyWage)} (${numberToIndianWords(
+            employee.dailyWage
+          )}) per working day`;
+
+    const statusPhrase =
+      employmentStatus === 'currently_employed'
+        ? `is currently employed with ${settings.businessName} since ${joiningFormatted}`
+        : `was employed with ${settings.businessName} from ${joiningFormatted}${
+            relievingDate ? ` to ${formatDateDDMMYYYY(relievingDate)}` : ''
+          }`;
+
+    writeParagraph(
+      `This is to certify that ${employee.fullName} (Employee ID: ${employee.employeeCode}), working as ${roleDesc}, ${statusPhrase}.`
+    );
+
+    writeParagraph(
+      `As per our official payroll records, ${employee.fullName} draws ${payPhrase}.`
+    );
+
+    // Compact Employee & Statutory Identification Box
+    const idRows: string[][] = [
+      ['Employee Name', employee.fullName, 'Employee Code', employee.employeeCode],
+      ['Designation', employee.designation || '-', 'Department', employee.department || '-'],
+      ['Date of Joining', joiningFormatted, 'Base Remuneration', employee.monthlySalary > 0 ? `${formatINRPlain(employee.monthlySalary)} / month` : `${formatINRPlain(employee.dailyWage)} / day`],
+    ];
+    if (employee.panNumber?.trim() || employee.uanNumber?.trim() || employee.esicNumber?.trim()) {
+      idRows.push([
+        'PAN / EPF UAN',
+        [employee.panNumber?.trim() || '-', employee.uanNumber?.trim() ? `UAN ${employee.uanNumber.trim()}` : '']
+          .filter(Boolean)
+          .join(' | '),
+        'ESIC IP No.',
+        employee.esicNumber?.trim() || '-',
+      ]);
+    }
+
+    autoTable(doc, {
+      startY: cursorY,
+      margin: { left: marginX, right: marginX },
+      theme: 'grid',
+      styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      body: idRows.map((r) => r.map((c) => sanitizePdfText(c))),
+      columnStyles: {
+        0: { fontStyle: 'bold', cellWidth: 32, fillColor: [248, 250, 252] },
+        1: { cellWidth: 55 },
+        2: { fontStyle: 'bold', cellWidth: 32, fillColor: [248, 250, 252] },
+        3: { cellWidth: 55 },
+      },
+    });
+    cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
+
+    // Optional Recent Payroll Summary Table (last 6 statements)
+    const recentPayrolls = payrolls
+      .filter((p) => p.employeeId === employee.id)
+      .sort((a, b) =>
+        (b.payrollStartDate || b.month).localeCompare(a.payrollStartDate || a.month)
+      )
+      .slice(0, 6)
+      .reverse();
+
+    if (includeRecentSalaryTable && recentPayrolls.length > 0) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.text('Recent Salary Disbursement Summary:', marginX, cursorY);
+      cursorY += 3;
+
+      autoTable(doc, {
+        startY: cursorY,
+        margin: { left: marginX, right: marginX },
+        theme: 'grid',
+        headStyles: { fillColor: [11, 25, 44], textColor: [255, 255, 255], fontSize: 8 },
+        styles: { fontSize: 8, cellPadding: 2.2, textColor: [30, 41, 59], lineColor: [226, 232, 240] },
+        head: [['Pay Period', 'Payable Days', 'Gross Earned', 'Deductions', 'Net Salary']],
+        body: recentPayrolls.map((p) => [
+          sanitizePdfText(getPayrollPeriodLabel(p)),
+          String(p.payableWorkingDays),
+          formatINRPlain(p.grossEarnings),
+          formatINRPlain(p.totalDeductions),
+          formatINRPlain(p.netSalary),
+        ]),
+        columnStyles: {
+          1: { halign: 'right' },
+          2: { halign: 'right' },
+          3: { halign: 'right' },
+          4: { halign: 'right', fontStyle: 'bold' },
+        },
+      });
+      cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
+    }
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(10.2);
+    writeParagraph(
+      `This certificate is issued upon the specific request of the employee for the purpose of ${
+        purpose.trim() || 'official verification'
+      }, without any financial guarantee or liability on the part of ${settings.businessName}.`
+    );
+  } else {
+    // Experience / Employment Service Letter
+    const endPhrase =
+      employmentStatus === 'relieved' && relievingDate
+        ? `to ${formatDateDDMMYYYY(relievingDate)}`
+        : employmentStatus === 'relieved'
+        ? 'until their date of relieving'
+        : 'to the present date and continues to be a valued member of our team';
+
+    writeParagraph(
+      `This is to certify that ${employee.fullName} (Employee ID: ${employee.employeeCode}) has been employed with ${settings.businessName} in the capacity of ${roleDesc} from ${joiningFormatted} ${endPhrase}.`
+    );
+
+    const defaultRemarks =
+      'During the tenure with our agency, we have found their work performance, punctuality, integrity, and professional conduct to be consistently sincere and satisfactory.';
+    writeParagraph(remarks.trim() || defaultRemarks);
+
+    if (employmentStatus === 'relieved') {
+      writeParagraph(
+        `We thank ${employee.fullName} for their dedicated service and contribution to ${settings.businessName} and wish them every success in all future endeavors.`
+      );
+    } else {
+      writeParagraph(
+        `This employment verification letter is issued at the request of ${employee.fullName} for official reference.`
+      );
+    }
+
+    // Service Summary Box
+    autoTable(doc, {
+      startY: cursorY,
+      margin: { left: marginX, right: marginX },
+      theme: 'grid',
+      styles: { fontSize: 8.8, cellPadding: 2.8, textColor: [30, 41, 59], lineColor: [203, 213, 225] },
+      body: [
+        ['Employee Name', employee.fullName, 'Employee Code', employee.employeeCode],
+        ['Designation', employee.designation || '-', 'Department', employee.department || '-'],
+        [
+          'Date of Joining',
+          joiningFormatted,
+          employmentStatus === 'relieved' ? 'Relieving Date' : 'Employment Status',
+          employmentStatus === 'relieved'
+            ? relievingDate
+              ? formatDateDDMMYYYY(relievingDate)
+              : 'Relieved'
+            : 'Currently Employed (Active)',
+        ],
+      ].map((r) => r.map((c) => sanitizePdfText(c))),
+      columnStyles: {
+        0: { fontStyle: 'bold', cellWidth: 34, fillColor: [248, 250, 252] },
+        1: { cellWidth: 53 },
+        2: { fontStyle: 'bold', cellWidth: 36, fillColor: [248, 250, 252] },
+        3: { cellWidth: 51 },
+      },
+    });
+    cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 12;
+  }
+
+  // Authorized Signatory & Stamp Block
+  const sigStartY = Math.min(242, Math.max(cursorY + 12, 200));
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(11, 25, 44);
+  doc.text(sanitizePdfText(`For ${settings.businessName}`), marginX, sigStartY);
+
+  doc.setDrawColor(148, 163, 184);
+  doc.line(marginX, sigStartY + 20, marginX + 62, sigStartY + 20);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Authorized Signatory', marginX, sigStartY + 25);
+  doc.text('(Name, Designation & Agency Seal)', marginX, sigStartY + 30);
+
+  doc.setFontSize(7.5);
+  doc.setTextColor(148, 163, 184);
+  doc.text(
+    sanitizePdfText(
+      `${settings.businessName} | Official Document Ref: ${refNo} | Issued on ${formatDateDDMMYYYY(issueDate)}`
+    ),
+    pageWidth / 2,
+    286,
+    { align: 'center' }
+  );
+
+  const safeCode = (employee.employeeCode || employee.id).replace(/[^a-zA-Z0-9_-]/g, '');
+  const prefix = type === 'salary_certificate' ? 'SalaryCertificate' : 'ExperienceLetter';
+  doc.save(`${prefix}_${safeCode}_${issueDate}.pdf`);
+}
+

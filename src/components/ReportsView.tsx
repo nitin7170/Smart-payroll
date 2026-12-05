@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Search,
   Share2,
+  ShieldCheck,
   Timer,
   Umbrella,
   User,
@@ -61,7 +62,8 @@ type ReportScreen =
   | 'overtime_report'
   | 'salary_register'
   | 'salary_payments'
-  | 'employee_salary_history';
+  | 'employee_salary_history'
+  | 'pf_esi_register';
 
 type FilterRangeMode = 'daily' | 'monthly' | 'joining_cycle' | 'custom';
 type AttendanceBasisMode = 'calendar_month' | 'joining_cycle';
@@ -1227,6 +1229,67 @@ export const ReportsView: React.FC = () => {
       };
     }
 
+    if (screen === 'pf_esi_register') {
+      const statutoryRows = monthPayrolls.filter((p) => {
+        const emp = empMap.get(p.employeeId);
+        return (
+          (p.pfEmployeeDeduction || 0) > 0 ||
+          (p.pfEmployerContribution || 0) > 0 ||
+          (p.esiEmployeeDeduction || 0) > 0 ||
+          (p.esiEmployerContribution || 0) > 0 ||
+          Boolean(emp?.pfEnabled || emp?.esiEnabled)
+        );
+      });
+      const totalEmpPf = Math.round(statutoryRows.reduce((s, p) => s + (p.pfEmployeeDeduction || 0), 0) * 100) / 100;
+      const totalErPf = Math.round(statutoryRows.reduce((s, p) => s + (p.pfEmployerContribution || 0), 0) * 100) / 100;
+      const totalEmpEsi = Math.round(statutoryRows.reduce((s, p) => s + (p.esiEmployeeDeduction || 0), 0) * 100) / 100;
+      const totalErEsi = Math.round(statutoryRows.reduce((s, p) => s + (p.esiEmployerContribution || 0), 0) * 100) / 100;
+      const pfChallan = Math.round((totalEmpPf + totalErPf) * 100) / 100;
+      const esiChallan = Math.round((totalEmpEsi + totalErEsi) * 100) / 100;
+
+      return {
+        title: 'PF & ESI Statutory Register',
+        subtitle: `Period: ${periodLabel} · ${statutoryRows.length} Employee(s) · Total EPF ${formatINRPlain(pfChallan)} · Total ESIC ${formatINRPlain(esiChallan)}`,
+        fileBase: `PF_ESI_Register_${selectedMonth}`,
+        headers: [
+          'Code',
+          'Employee',
+          'UAN No.',
+          'ESIC IP No.',
+          'Earned Basic',
+          'Gross Pay',
+          'Emp PF',
+          'Er PF',
+          'Total PF',
+          'Emp ESI',
+          'Er ESI',
+          'Total ESI',
+        ],
+        rows: statutoryRows.map((p) => {
+          const emp = empMap.get(p.employeeId);
+          const empPf = p.pfEmployeeDeduction || 0;
+          const erPf = p.pfEmployerContribution || 0;
+          const empEsi = p.esiEmployeeDeduction || 0;
+          const erEsi = p.esiEmployerContribution || 0;
+          return [
+            emp?.employeeCode || p.employeeId,
+            p.employeeName,
+            emp?.uanNumber || '—',
+            emp?.esicNumber || '—',
+            formatINRPlain(p.monthlyBasicSalary),
+            formatINRPlain(p.grossEarnings),
+            formatINRPlain(empPf),
+            formatINRPlain(erPf),
+            formatINRPlain(empPf + erPf),
+            formatINRPlain(empEsi),
+            formatINRPlain(erEsi),
+            formatINRPlain(empEsi + erEsi),
+          ];
+        }),
+        shareSummary: `${settings.businessName} — PF & ESI Register (${periodLabel})\nEPF Challan: ${formatINR(pfChallan)} (Emp ${formatINR(totalEmpPf)} + Er ${formatINR(totalErPf)})\nESIC Challan: ${formatINR(esiChallan)} (Emp ${formatINR(totalEmpEsi)} + Er ${formatINR(totalErEsi)})`,
+      };
+    }
+
     // Salary Register / Employee Salary History
     return {
       title: screen === 'salary_register' ? 'Monthly Salary Register' : 'Employee Salary History',
@@ -1439,6 +1502,16 @@ export const ReportsView: React.FC = () => {
           'bg-gradient-to-r from-[#F3ECFF] to-[#FAF7FF] dark:from-purple-950/45 dark:to-slate-900 border-[#E0CEFF] dark:border-purple-900/60',
         iconBg: 'bg-[#E6D6FF] dark:bg-purple-900/60 text-[#7C3AED] dark:text-purple-300',
         onClick: () => setScreen('employee_salary_history'),
+      },
+      {
+        id: 'pf_esi_register',
+        title: 'PF & ESI Register',
+        subtitle: 'Monthly EPF & ESIC challan sheet',
+        icon: ShieldCheck,
+        cardBg:
+          'bg-gradient-to-r from-[#EBF9F8] to-[#F5FDFC] dark:from-teal-950/45 dark:to-slate-900 border-[#C6EFEA] dark:border-teal-900/60',
+        iconBg: 'bg-[#CEF2EE] dark:bg-teal-900/60 text-[#0F766E] dark:text-teal-300',
+        onClick: () => setScreen('pf_esi_register'),
       },
     ];
 
@@ -2038,6 +2111,207 @@ export const ReportsView: React.FC = () => {
       )}
     </div>
   );
+
+  // =========================================================================
+  // SUB-SCREEN: PF & ESI STATUTORY REGISTER
+  // =========================================================================
+  if (screen === 'pf_esi_register') {
+    const statutoryRows = monthPayrolls.filter((p) => {
+      const emp = empMap.get(p.employeeId);
+      return (
+        (p.pfEmployeeDeduction || 0) > 0 ||
+        (p.pfEmployerContribution || 0) > 0 ||
+        (p.esiEmployeeDeduction || 0) > 0 ||
+        (p.esiEmployerContribution || 0) > 0 ||
+        Boolean(emp?.pfEnabled || emp?.esiEnabled)
+      );
+    });
+    const totalEmpPf = Math.round(statutoryRows.reduce((s, p) => s + (p.pfEmployeeDeduction || 0), 0) * 100) / 100;
+    const totalErPf = Math.round(statutoryRows.reduce((s, p) => s + (p.pfEmployerContribution || 0), 0) * 100) / 100;
+    const totalEmpEsi = Math.round(statutoryRows.reduce((s, p) => s + (p.esiEmployeeDeduction || 0), 0) * 100) / 100;
+    const totalErEsi = Math.round(statutoryRows.reduce((s, p) => s + (p.esiEmployerContribution || 0), 0) * 100) / 100;
+    const totalPfChallan = Math.round((totalEmpPf + totalErPf) * 100) / 100;
+    const totalEsiChallan = Math.round((totalEmpEsi + totalErEsi) * 100) / 100;
+
+    return (
+      <div className="space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setScreen('home')}
+              aria-label="Back to Reports"
+              className="w-9 h-9 rounded-xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 flex items-center justify-center text-[#0F1F3D] dark:text-white hover:bg-blue-50 shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="font-display font-extrabold text-base sm:text-lg text-[#0F1F3D] dark:text-white truncate">
+                PF &amp; ESI Statutory Register
+              </h1>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                Monthly EPF &amp; ESIC contributions for {formatLongMonth(selectedMonth)}
+              </p>
+            </div>
+          </div>
+
+          <div className="relative flex items-center min-w-[160px]">
+            <Calendar className="w-3.5 h-3.5 text-[#1A85FF] pointer-events-none absolute left-3" />
+            <select
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              aria-label="Select month for PF & ESI register"
+              className="w-full appearance-none pl-8 pr-7 py-2 min-h-[38px] rounded-xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 text-xs font-bold text-[#0F1F3D] dark:text-white cursor-pointer"
+            >
+              {availableMonths.map((m) => (
+                <option key={m} value={m}>
+                  {formatLongMonth(m)}
+                </option>
+              ))}
+              <option value="all">All Months</option>
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-2.5" />
+          </div>
+        </div>
+
+        {/* Statutory Totals KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+          <div className="rounded-2xl p-3 bg-[#EEF2FF] dark:bg-indigo-950/50 border border-indigo-100 dark:border-indigo-900/60">
+            <div className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300">Total EPF Challan</div>
+            <div className="font-display font-extrabold text-base text-[#0F1F3D] dark:text-white tabular-nums mt-0.5">
+              {formatINR(totalPfChallan)}
+            </div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+              Emp {formatINR(totalEmpPf)} + Er {formatINR(totalErPf)}
+            </div>
+          </div>
+          <div className="rounded-2xl p-3 bg-[#EBF9F8] dark:bg-teal-950/50 border border-teal-100 dark:border-teal-900/60">
+            <div className="text-[10px] font-bold text-teal-700 dark:text-teal-300">Total ESIC Challan</div>
+            <div className="font-display font-extrabold text-base text-[#0F1F3D] dark:text-white tabular-nums mt-0.5">
+              {formatINR(totalEsiChallan)}
+            </div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+              Emp {formatINR(totalEmpEsi)} + Er {formatINR(totalErEsi)}
+            </div>
+          </div>
+          <div className="rounded-2xl p-3 bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800">
+            <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">Employee Deductions</div>
+            <div className="font-display font-extrabold text-base text-rose-700 dark:text-rose-300 tabular-nums mt-0.5">
+              {formatINR(totalEmpPf + totalEmpEsi)}
+            </div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+              Deducted from payroll
+            </div>
+          </div>
+          <div className="rounded-2xl p-3 bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800">
+            <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">Employer Contribution</div>
+            <div className="font-display font-extrabold text-base text-emerald-700 dark:text-emerald-300 tabular-nums mt-0.5">
+              {formatINR(totalErPf + totalErEsi)}
+            </div>
+            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+              Agency statutory share
+            </div>
+          </div>
+        </div>
+
+        {/* Register Table */}
+        <div className="bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800 rounded-3xl overflow-hidden shadow-[0_4px_16px_rgba(15,23,42,0.04)]">
+          {statutoryRows.length === 0 ? (
+            <div className="p-8 text-center space-y-1.5">
+              <div className="text-sm font-bold text-[#0F1F3D] dark:text-white">
+                No PF or ESI entries for {formatLongMonth(selectedMonth)}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                Enable PF or ESI in Settings → Payroll Policy, opt in eligible staff inside their Employee Profile, and generate payroll to populate this statutory register.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 dark:border-slate-800 bg-[#F8FBFF] dark:bg-slate-800/50 text-[11px] font-bold text-slate-500">
+                    <th className="py-2.5 px-3">Employee &amp; Statutory IDs</th>
+                    <th className="py-2.5 px-2 text-right">Basic / Gross</th>
+                    <th className="py-2.5 px-2 text-right">Emp PF</th>
+                    <th className="py-2.5 px-2 text-right">Er PF</th>
+                    <th className="py-2.5 px-2 text-right">Emp ESI</th>
+                    <th className="py-2.5 px-3 text-right">Er ESI</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {statutoryRows.map((p) => {
+                    const emp = empMap.get(p.employeeId);
+                    return (
+                      <tr key={p.id} className="hover:bg-blue-50/30 dark:hover:bg-slate-800/40">
+                        <td className="py-2.5 px-3">
+                          <div className="font-bold text-[#0F1F3D] dark:text-white">
+                            {p.employeeName}{' '}
+                            <span className="font-mono text-[10px] font-semibold text-slate-400">
+                              ({emp?.employeeCode || p.employeeId})
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                            UAN: {emp?.uanNumber || '—'} · ESIC: {emp?.esicNumber || '—'}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                          <div className="font-semibold text-[#0F1F3D] dark:text-white">
+                            {formatINR(p.monthlyBasicSalary)}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                            Gross {formatINR(p.grossEarnings)}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono font-bold text-indigo-700 dark:text-indigo-300 tabular-nums whitespace-nowrap">
+                          {formatINR(p.pfEmployeeDeduction || 0)}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono font-semibold text-slate-700 dark:text-slate-200 tabular-nums whitespace-nowrap">
+                          {formatINR(p.pfEmployerContribution || 0)}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono font-bold text-teal-700 dark:text-teal-300 tabular-nums whitespace-nowrap">
+                          {formatINR(p.esiEmployeeDeduction || 0)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-700 dark:text-slate-200 tabular-nums whitespace-nowrap">
+                          {formatINR(p.esiEmployerContribution || 0)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 pt-1">
+          <button
+            type="button"
+            onClick={handleExportPDF}
+            className="min-h-[44px] px-2.5 py-2.5 rounded-2xl bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-[0_5px_12px_rgba(0,98,230,0.24)] hover:opacity-95 whitespace-nowrap"
+          >
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span>Export PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="min-h-[44px] px-2.5 py-2.5 rounded-2xl bg-gradient-to-r from-[#16A34A] to-[#0E873B] text-white text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-[0_5px_12px_rgba(22,163,74,0.24)] hover:opacity-95 whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+            <span>Export Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCSV}
+            className="min-h-[44px] px-2.5 py-2.5 rounded-2xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 text-[#0F1F3D] dark:text-white text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs hover:bg-blue-50/50 dark:hover:bg-slate-800 whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+            <span>Export CSV</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   // =========================================================================
   // SUB-SCREEN: MONTHLY / JOINING-CYCLE ATTENDANCE SUMMARY

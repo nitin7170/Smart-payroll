@@ -938,6 +938,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           fresh.overtimePay !== draft.overtimePay ||
           fresh.grossEarnings !== draft.grossEarnings ||
           fresh.unpaidLeaveDeduction !== draft.unpaidLeaveDeduction ||
+          (fresh.pfEmployeeDeduction || 0) !== (draft.pfEmployeeDeduction || 0) ||
+          (fresh.pfEmployerContribution || 0) !== (draft.pfEmployerContribution || 0) ||
+          (fresh.esiEmployeeDeduction || 0) !== (draft.esiEmployeeDeduction || 0) ||
+          (fresh.esiEmployerContribution || 0) !== (draft.esiEmployerContribution || 0) ||
           fresh.advanceRecovery !== draft.advanceRecovery ||
           fresh.totalDeductions !== draft.totalDeductions ||
           fresh.netSalary !== draft.netSalary;

@@ -123,6 +123,14 @@ export interface BusinessSettings {
   payslipBankBranch?: string;
   payslipShowBankDetails?: boolean;
   salaryTemplates?: SalaryTemplate[];
+  pfEnabled?: boolean;
+  pfEmployeeRatePct?: number;
+  pfEmployerRatePct?: number;
+  pfWageCeiling?: number;
+  esiEnabled?: boolean;
+  esiEmployeeRatePct?: number;
+  esiEmployerRatePct?: number;
+  esiWageCeiling?: number;
   payrollCycleDay: number;
   currency: string;
   dateFormat: string;
@@ -194,6 +202,10 @@ export interface Employee {
   drivingLicenseNumber?: string;
   drivingLicenseExpiry?: string; // YYYY-MM-DD
   drivingLicenseDocUrl?: string;
+  pfEnabled?: boolean;
+  uanNumber?: string;
+  esiEnabled?: boolean;
+  esicNumber?: string;
   emergencyContactName: string;
   emergencyContactPhone: string;
   photoUrl: string;
@@ -307,6 +319,10 @@ export interface PayrollRecord {
   bonus: number;
   grossEarnings: number;
   unpaidLeaveDeduction: number;
+  pfEmployeeDeduction?: number;
+  pfEmployerContribution?: number;
+  esiEmployeeDeduction?: number;
+  esiEmployerContribution?: number;
   advanceRecovery: number;
   otherDeductions: number;
   totalDeductions: number;

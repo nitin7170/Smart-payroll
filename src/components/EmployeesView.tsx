@@ -23,6 +23,7 @@ import {
   Edit3,
   ExternalLink,
   Eye,
+  FileBadge2,
   FileText,
   Filter,
   HandCoins,
@@ -88,6 +89,7 @@ import {
 import { IndividualAttendanceModal } from './attendance/IndividualAttendanceModal';
 import { DocumentScannerModal, type KycDocField } from './employees/DocumentScannerModal';
 import { AadhaarOfflineVerifyModal } from './employees/AadhaarOfflineVerifyModal';
+import { EmployeeDocumentsExportModal } from './employees/EmployeeDocumentsExportModal';
 import { SalaryPaymentModal } from './payroll/SalaryPaymentModal';
 import { BilingualDigestModal } from './payroll/BilingualDigestModal';
 import { isValidAadhaarNumber, normalizeAadhaarDigits } from '../utils/aadhaarOffline';
@@ -126,6 +128,10 @@ const EMPTY_FORM = (nextCode: string): Omit<Employee, 'adminEmails' | 'clientUpd
   drivingLicenseNumber: '',
   drivingLicenseExpiry: '',
   drivingLicenseDocUrl: '',
+  pfEnabled: false,
+  uanNumber: '',
+  esiEnabled: false,
+  esicNumber: '',
   emergencyContactName: '',
   emergencyContactPhone: '',
   photoUrl: '',
@@ -404,6 +410,9 @@ export const EmployeesView: React.FC = () => {
     previousMonthBalance: number;
   } | null>(null);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [docsExportTab, setDocsExportTab] = useState<
+    'passbook' | 'salary_cert' | 'experience' | null
+  >(null);
 
   // Reset selected pay period to current whenever switching to another employee
   useEffect(() => {
@@ -858,6 +867,10 @@ export const EmployeesView: React.FC = () => {
       drivingLicenseNumber: emp.drivingLicenseNumber || '',
       drivingLicenseExpiry: emp.drivingLicenseExpiry || '',
       drivingLicenseDocUrl: emp.drivingLicenseDocUrl || '',
+      pfEnabled: Boolean(emp.pfEnabled),
+      uanNumber: emp.uanNumber || '',
+      esiEnabled: Boolean(emp.esiEnabled),
+      esicNumber: emp.esicNumber || '',
       emergencyContactName: emp.emergencyContactName,
       emergencyContactPhone: emp.emergencyContactPhone,
       photoUrl: emp.photoUrl,
@@ -1061,6 +1074,10 @@ export const EmployeesView: React.FC = () => {
       drivingLicenseNumber: (form.drivingLicenseNumber || '').trim().toUpperCase().slice(0, 30),
       drivingLicenseExpiry: (form.drivingLicenseExpiry || '').trim().slice(0, 15),
       drivingLicenseDocUrl: (form.drivingLicenseDocUrl || '').slice(0, 200000),
+      pfEnabled: Boolean(form.pfEnabled),
+      uanNumber: (form.uanNumber || '').trim().toUpperCase().replace(/\s+/g, '').slice(0, 24),
+      esiEnabled: Boolean(form.esiEnabled),
+      esicNumber: (form.esicNumber || '').trim().toUpperCase().replace(/\s+/g, '').slice(0, 24),
       monthlySalary: Math.max(0, Number(form.monthlySalary) || 0),
       dailyWage: Math.max(0, Number(form.dailyWage) || 0),
       workingHours: Math.max(1, Number(form.workingHours) || 9),
@@ -2299,6 +2316,86 @@ export const EmployeesView: React.FC = () => {
                     })}
                   </div>
                 </div>
+
+                {/* Statutory PF (EPF) & ESI (ESIC) Opt-In */}
+                <div className="rounded-2xl border border-indigo-100 dark:border-indigo-900/50 bg-[#F7F9FF] dark:bg-indigo-950/20 p-3.5 space-y-3">
+                  <div>
+                    <div className="text-xs font-extrabold text-[#0F1F3D] dark:text-white">
+                      Statutory PF &amp; ESI (Optional)
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {settings.pfEnabled || settings.esiEnabled
+                        ? 'Select applicable statutory deductions for this employee.'
+                        : 'Agency-level PF/ESI is currently Off in Settings → Payroll Policy. You can still store UAN / ESIC numbers now.'}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-3">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span className="text-xs font-bold text-[#0F1F3D] dark:text-white">
+                          PF (EPF) Applicable
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(form.pfEnabled)}
+                          onChange={(e) => setForm({ ...form, pfEnabled: e.target.checked })}
+                          className="w-4 h-4 accent-[#0062E6] rounded"
+                        />
+                      </label>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                          UAN Number (12 digits)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={24}
+                          placeholder="e.g., 100912345678"
+                          value={form.uanNumber || ''}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              uanNumber: e.target.value.toUpperCase().replace(/\s+/g, '').slice(0, 24),
+                            })
+                          }
+                          className="w-full px-3 py-2 text-xs font-mono font-semibold border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white outline-none focus:border-[#0062E6]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 p-3">
+                      <label className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span className="text-xs font-bold text-[#0F1F3D] dark:text-white">
+                          ESI (ESIC) Applicable
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(form.esiEnabled)}
+                          onChange={(e) => setForm({ ...form, esiEnabled: e.target.checked })}
+                          className="w-4 h-4 accent-[#0062E6] rounded"
+                        />
+                      </label>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                          ESIC IP Number
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={24}
+                          placeholder="e.g., 3112345678"
+                          value={form.esicNumber || ''}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              esicNumber: e.target.value.toUpperCase().replace(/\s+/g, '').slice(0, 24),
+                            })
+                          }
+                          className="w-full px-3 py-2 text-xs font-mono font-semibold border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white outline-none focus:border-[#0062E6]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -3204,6 +3301,16 @@ export const EmployeesView: React.FC = () => {
           </button>
 
           <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setDocsExportTab('passbook')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[#0052CC] dark:text-sky-300 text-xs font-bold hover:bg-blue-100/80 dark:hover:bg-blue-950 transition-colors"
+              title="Download Annual Passbook, Salary Certificate & Experience Letter PDFs"
+            >
+              <FileBadge2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Passbook &amp; PDFs</span>
+              <span className="sm:hidden">PDFs</span>
+            </button>
             {canEdit && (
               <button
                 type="button"
@@ -3232,7 +3339,18 @@ export const EmployeesView: React.FC = () => {
                     className="fixed inset-0 z-30"
                     onClick={() => setProfileMenuOpen(false)}
                   />
-                  <div className="absolute right-0 mt-1.5 w-52 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl z-40 py-1.5 text-xs">
+                  <div className="absolute right-0 mt-1.5 w-56 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl z-40 py-1.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        setDocsExportTab('passbook');
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <FileBadge2 className="w-4 h-4 text-[#0062E6]" />
+                      Passbook &amp; Certificates
+                    </button>
                     {canEdit && (
                       <>
                         <button
@@ -4773,6 +4891,62 @@ export const EmployeesView: React.FC = () => {
         {/* ============================================================ */}
         {profileTab === 'documents' && (
           <div className="space-y-4 text-xs">
+            {/* Official Passbook & HR Certificates Card */}
+            <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 sm:p-5 shadow-xs space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileBadge2 className="w-4 h-4 text-[#0062E6] dark:text-sky-400 shrink-0" />
+                  <h3 className="font-display font-extrabold text-sm text-slate-900 dark:text-white">
+                    Annual Passbook &amp; Official Certificates
+                  </h3>
+                </div>
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Instant Letterhead PDF
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setDocsExportTab('passbook')}
+                  className="p-3 rounded-2xl bg-[#EEF6FF] dark:bg-blue-950/40 border border-blue-200/80 dark:border-blue-800/70 text-left hover:bg-blue-100/70 dark:hover:bg-blue-950/60 transition-colors"
+                >
+                  <div className="font-bold text-[#0052CC] dark:text-sky-300 flex items-center gap-1.5">
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span>Annual Passbook</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1">
+                    Full FY / CY salary, PF/ESI &amp; advance ledger
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDocsExportTab('salary_cert')}
+                  className="p-3 rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-800/70 text-left hover:bg-emerald-100/70 dark:hover:bg-emerald-950/55 transition-colors"
+                >
+                  <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5 shrink-0" />
+                    <span>Salary Certificate</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1">
+                    For bank loans, KYC &amp; address verification
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDocsExportTab('experience')}
+                  className="p-3 rounded-2xl bg-amber-50/80 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-800/70 text-left hover:bg-amber-100/70 dark:hover:bg-amber-950/55 transition-colors"
+                >
+                  <div className="font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                    <FileBadge2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Experience Letter</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400 mt-1">
+                    Official tenure &amp; service letter PDF
+                  </div>
+                </button>
+              </div>
+            </div>
+
             {/* Identity & KYC Documents Card */}
             <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 sm:p-5 shadow-xs space-y-4">
               <div className="flex items-center justify-between gap-2">
@@ -4924,6 +5098,44 @@ export const EmployeesView: React.FC = () => {
                 )}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3.5 rounded-2xl bg-[#F5F7FF] dark:bg-indigo-950/35 border border-indigo-100 dark:border-indigo-900/50">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                      PF (EPF) · UAN
+                    </span>
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                      {selectedProfile.pfEnabled
+                        ? settings.pfEnabled
+                          ? 'Active'
+                          : 'Opted In (Agency Off)'
+                        : 'Not Enrolled'}
+                    </span>
+                  </div>
+                  <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5 break-all tabular-nums">
+                    {selectedProfile.uanNumber || 'Not added'}
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-[#F2FEFC] dark:bg-teal-950/35 border border-teal-100 dark:border-teal-900/50">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-teal-700 dark:text-teal-300">
+                      ESI (ESIC) · IP No.
+                    </span>
+                    <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                      {selectedProfile.esiEnabled
+                        ? settings.esiEnabled
+                          ? 'Active'
+                          : 'Opted In (Agency Off)'
+                        : 'Not Enrolled'}
+                    </span>
+                  </div>
+                  <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5 break-all tabular-nums">
+                    {selectedProfile.esicNumber || 'Not added'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-3.5 rounded-2xl bg-[#EEF6FF] dark:bg-blue-950/40 border border-blue-100 dark:border-blue-800/60">
                   <div className="text-[11px] font-semibold text-blue-700 dark:text-sky-300">UPI ID (Direct Pay)</div>
                   <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5 break-all">
@@ -4980,6 +5192,19 @@ export const EmployeesView: React.FC = () => {
             lockEmployee
             initialDate={markAttendanceDefaultDate}
             onClose={() => setMarkAttendanceOpen(false)}
+          />
+        )}
+        {docsExportTab && selectedProfile && (
+          <EmployeeDocumentsExportModal
+            employee={selectedProfile}
+            settings={settings}
+            payrolls={payrolls}
+            salaryPayments={salaryPayments}
+            advances={advances}
+            attendance={attendance}
+            initialTab={docsExportTab}
+            onClose={() => setDocsExportTab(null)}
+            onNotify={notify}
           />
         )}
       </div>

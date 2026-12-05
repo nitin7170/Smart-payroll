@@ -63,6 +63,12 @@ export interface PayrollProRataBreakdown {
   halfDayDeduction: number;
   unmarkedDeduction: number;
   totalUnpaidUnits: number;
+  pfWageBase: number;
+  pfEmployeeDeduction: number;
+  pfEmployerContribution: number;
+  esiEligible: boolean;
+  esiEmployeeDeduction: number;
+  esiEmployerContribution: number;
   advanceAllocations: AdvanceRecoveryAllocation[];
 }
 
@@ -661,7 +667,36 @@ export function calculatePayrollWithBreakdown(
       : { totalRecovery: 0, allocations: [] };
 
   const advanceRecovery = advancePlan.totalRecovery;
-  const totalDeductions = round2(unpaidLeaveDeduction + advanceRecovery + cleanOtherDeductions);
+
+  // 6. Optional Statutory PF (EPF) & ESI (ESIC) — off by default unless enabled in BOTH Agency Settings and Employee profile
+  const pfActive = Boolean(settings.pfEnabled && employee.pfEnabled) && earnedBasicPay > 0;
+  const pfWageCeiling = Math.max(0, Number(settings.pfWageCeiling ?? 15000) || 0);
+  const pfWageBase = pfActive
+    ? round2(pfWageCeiling > 0 ? Math.min(earnedBasicPay, pfWageCeiling) : earnedBasicPay)
+    : 0;
+  const pfEmpRate = Math.min(25, Math.max(0, Number(settings.pfEmployeeRatePct ?? 12) || 0));
+  const pfErRate = Math.min(25, Math.max(0, Number(settings.pfEmployerRatePct ?? 12) || 0));
+  const pfEmployeeDeduction = pfActive ? Math.round(pfWageBase * (pfEmpRate / 100)) : 0;
+  const pfEmployerContribution = pfActive ? Math.round(pfWageBase * (pfErRate / 100)) : 0;
+
+  const esiWageCeiling = Math.max(0, Number(settings.esiWageCeiling ?? 21000) || 0);
+  const esiEligibilityWage = employee.monthlySalary > 0 ? employee.monthlySalary : grossEarnings;
+  const esiEligible =
+    Boolean(settings.esiEnabled && employee.esiEnabled) &&
+    grossEarnings > 0 &&
+    (esiWageCeiling === 0 || esiEligibilityWage <= esiWageCeiling);
+  const esiEmpRate = Math.min(10, Math.max(0, Number(settings.esiEmployeeRatePct ?? 0.75) || 0));
+  const esiErRate = Math.min(15, Math.max(0, Number(settings.esiEmployerRatePct ?? 3.25) || 0));
+  const esiEmployeeDeduction = esiEligible ? Math.ceil(grossEarnings * (esiEmpRate / 100)) : 0;
+  const esiEmployerContribution = esiEligible ? Math.ceil(grossEarnings * (esiErRate / 100)) : 0;
+
+  const totalDeductions = round2(
+    unpaidLeaveDeduction +
+      pfEmployeeDeduction +
+      esiEmployeeDeduction +
+      advanceRecovery +
+      cleanOtherDeductions
+  );
   // Keep true signed balance: positive = To Pay Employee, negative = Extra Given (To Recover), 0 = Settled
   const netSalary = round2(grossEarnings - totalDeductions);
 
@@ -699,6 +734,10 @@ export function calculatePayrollWithBreakdown(
     bonus: cleanBonus,
     grossEarnings,
     unpaidLeaveDeduction,
+    pfEmployeeDeduction,
+    pfEmployerContribution,
+    esiEmployeeDeduction,
+    esiEmployerContribution,
     advanceRecovery,
     otherDeductions: cleanOtherDeductions,
     totalDeductions,
@@ -735,6 +774,12 @@ export function calculatePayrollWithBreakdown(
     halfDayDeduction,
     unmarkedDeduction,
     totalUnpaidUnits: round2(totalUnpaidUnits),
+    pfWageBase,
+    pfEmployeeDeduction,
+    pfEmployerContribution,
+    esiEligible,
+    esiEmployeeDeduction,
+    esiEmployerContribution,
     advanceAllocations: advancePlan.allocations,
   };
 
@@ -863,7 +908,12 @@ export function applyPayrollManualAdjustments(
   const otherDeductions = Math.max(0, round2(adjustments.otherDeductions));
 
   const grossEarnings = round2(record.monthlyBasicSalary + record.overtimePay + bonus + allowances);
-  const totalDeductions = round2(record.unpaidLeaveDeduction + advanceRecovery + otherDeductions);
+  const statutoryDeductions = round2(
+    (record.pfEmployeeDeduction || 0) + (record.esiEmployeeDeduction || 0)
+  );
+  const totalDeductions = round2(
+    record.unpaidLeaveDeduction + statutoryDeductions + advanceRecovery + otherDeductions
+  );
   // Keep true signed balance: positive = To Pay Employee, negative = Extra Given (To Recover), 0 = Settled
   const netSalary = round2(grossEarnings - totalDeductions);
 

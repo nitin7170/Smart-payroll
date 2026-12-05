@@ -112,6 +112,8 @@ service cloud.firestore {
         'sickLeaveQuotaPerYear', 'medicalLeavePayMode', 'perfectAttendanceBonusAmount', 'advanceRiskThresholdPct',
         'payslipLogoUrl', 'payslipAddress', 'payslipBankName', 'payslipBankAccountNumber',
         'payslipBankIfsc', 'payslipBankBranch', 'payslipShowBankDetails', 'salaryTemplates',
+        'pfEnabled', 'pfEmployeeRatePct', 'pfEmployerRatePct', 'pfWageCeiling',
+        'esiEnabled', 'esiEmployeeRatePct', 'esiEmployerRatePct', 'esiWageCeiling',
         'payrollCycleDay', 'currency', 'dateFormat',
         'qrRotationSecret', 'adminEmails', 'clientUpdatedAt', 'updatedAt'
       ]) &&
@@ -150,6 +152,14 @@ service cloud.firestore {
       (!('payslipBankBranch' in data) || isStr(data.payslipBankBranch, 100)) &&
       (!('payslipShowBankDetails' in data) || data.payslipShowBankDetails is bool) &&
       (!('salaryTemplates' in data) || (data.salaryTemplates is list && data.salaryTemplates.size() <= 20 && (data.salaryTemplates.size() == 0 || data.salaryTemplates[0] is map))) &&
+      (!('pfEnabled' in data) || data.pfEnabled is bool) &&
+      (!('pfEmployeeRatePct' in data) || (isNum(data.pfEmployeeRatePct) && data.pfEmployeeRatePct >= 0 && data.pfEmployeeRatePct <= 25)) &&
+      (!('pfEmployerRatePct' in data) || (isNum(data.pfEmployerRatePct) && data.pfEmployerRatePct >= 0 && data.pfEmployerRatePct <= 25)) &&
+      (!('pfWageCeiling' in data) || (isNum(data.pfWageCeiling) && data.pfWageCeiling >= 0 && data.pfWageCeiling <= 100000)) &&
+      (!('esiEnabled' in data) || data.esiEnabled is bool) &&
+      (!('esiEmployeeRatePct' in data) || (isNum(data.esiEmployeeRatePct) && data.esiEmployeeRatePct >= 0 && data.esiEmployeeRatePct <= 10)) &&
+      (!('esiEmployerRatePct' in data) || (isNum(data.esiEmployerRatePct) && data.esiEmployerRatePct >= 0 && data.esiEmployerRatePct <= 15)) &&
+      (!('esiWageCeiling' in data) || (isNum(data.esiWageCeiling) && data.esiWageCeiling >= 0 && data.esiWageCeiling <= 100000)) &&
       isNum(data.payrollCycleDay) && data.payrollCycleDay >= 1 && data.payrollCycleDay <= 28 &&
       isNonEmptyStr(data.currency, 10) &&
       isNonEmptyStr(data.dateFormat, 20) &&
@@ -219,6 +229,7 @@ service cloud.firestore {
         'aadhaarNumber', 'aadhaarDocUrl', 'aadhaarVerified', 'aadhaarVerifiedAt', 'aadhaarVerificationMethod',
         'panNumber', 'panDocUrl',
         'drivingLicenseNumber', 'drivingLicenseExpiry', 'drivingLicenseDocUrl',
+        'pfEnabled', 'uanNumber', 'esiEnabled', 'esicNumber',
         'emergencyContactName',
         'emergencyContactPhone', 'photoUrl', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
       ]) &&
@@ -255,6 +266,10 @@ service cloud.firestore {
       (!('drivingLicenseNumber' in data) || isStr(data.drivingLicenseNumber, 30)) &&
       (!('drivingLicenseExpiry' in data) || isStr(data.drivingLicenseExpiry, 15)) &&
       (!('drivingLicenseDocUrl' in data) || isStr(data.drivingLicenseDocUrl, 200000)) &&
+      (!('pfEnabled' in data) || data.pfEnabled is bool) &&
+      (!('uanNumber' in data) || isStr(data.uanNumber, 24)) &&
+      (!('esiEnabled' in data) || data.esiEnabled is bool) &&
+      (!('esicNumber' in data) || isStr(data.esicNumber, 24)) &&
       isStr(data.emergencyContactName, 120) &&
       isStr(data.emergencyContactPhone, 20) &&
       isStr(data.photoUrl, 150000) &&
@@ -394,7 +409,9 @@ service cloud.firestore {
         'month', 'monthlyBasicSalary', 'totalDaysInMonth', 'payableWorkingDays',
         'presentDays', 'absentDays', 'halfDays', 'paidLeaveDays', 'medicalLeaveDays', 'unpaidLeaveDays',
         'weeklyOffDays', 'holidayDays', 'overtimeHours', 'overtimePay', 'allowances',
-        'bonus', 'grossEarnings', 'unpaidLeaveDeduction', 'advanceRecovery',
+        'bonus', 'grossEarnings', 'unpaidLeaveDeduction', 'pfEmployeeDeduction',
+        'pfEmployerContribution', 'esiEmployeeDeduction', 'esiEmployerContribution',
+        'advanceRecovery',
         'otherDeductions', 'totalDeductions', 'netSalary', 'status', 'paymentDate',
         'paymentMethod', 'transactionRef', 'approvedBy', 'notes', 'adminEmails',
         'clientUpdatedAt', 'createdAt', 'updatedAt'
@@ -427,6 +444,10 @@ service cloud.firestore {
       isNum(data.bonus) &&
       isNum(data.grossEarnings) &&
       isNum(data.unpaidLeaveDeduction) &&
+      (!('pfEmployeeDeduction' in data) || (isNum(data.pfEmployeeDeduction) && data.pfEmployeeDeduction >= 0)) &&
+      (!('pfEmployerContribution' in data) || (isNum(data.pfEmployerContribution) && data.pfEmployerContribution >= 0)) &&
+      (!('esiEmployeeDeduction' in data) || (isNum(data.esiEmployeeDeduction) && data.esiEmployeeDeduction >= 0)) &&
+      (!('esiEmployerContribution' in data) || (isNum(data.esiEmployerContribution) && data.esiEmployerContribution >= 0)) &&
       isNum(data.advanceRecovery) &&
       isNum(data.otherDeductions) &&
       isNum(data.totalDeductions) &&
@@ -573,7 +594,10 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'payslipLogoUrl', 'payslipAddress', 'payslipBankName',
               'payslipBankAccountNumber', 'payslipBankIfsc', 'payslipBankBranch',
-              'payslipShowBankDetails', 'salaryTemplates', 'clientUpdatedAt', 'updatedAt'
+              'payslipShowBankDetails', 'salaryTemplates',
+              'pfEnabled', 'pfEmployeeRatePct', 'pfEmployerRatePct', 'pfWageCeiling',
+              'esiEnabled', 'esiEmployeeRatePct', 'esiEmployerRatePct', 'esiWageCeiling',
+              'clientUpdatedAt', 'updatedAt'
             ])
           ) ||
           (
@@ -654,6 +678,7 @@ service cloud.firestore {
             'aadhaarNumber', 'aadhaarDocUrl', 'aadhaarVerified', 'aadhaarVerifiedAt', 'aadhaarVerificationMethod',
             'panNumber', 'panDocUrl',
             'drivingLicenseNumber', 'drivingLicenseExpiry', 'drivingLicenseDocUrl',
+            'pfEnabled', 'uanNumber', 'esiEnabled', 'esicNumber',
             'emergencyContactName', 'emergencyContactPhone', 'photoUrl',
             'adminEmails', 'clientUpdatedAt', 'updatedAt'
           ]))
@@ -792,6 +817,7 @@ service cloud.firestore {
              'monthlyBasicSalary', 'presentDays', 'absentDays', 'halfDays', 'paidLeaveDays',
              'medicalLeaveDays', 'unpaidLeaveDays', 'weeklyOffDays', 'holidayDays', 'payableWorkingDays',
              'overtimeHours', 'overtimePay', 'unpaidLeaveDeduction', 'allowances', 'bonus',
+             'pfEmployeeDeduction', 'pfEmployerContribution', 'esiEmployeeDeduction', 'esiEmployerContribution',
              'otherDeductions', 'advanceRecovery', 'grossEarnings', 'totalDeductions',
              'netSalary', 'status', 'approvedBy', 'notes', 'clientUpdatedAt', 'updatedAt'
            ])) ||

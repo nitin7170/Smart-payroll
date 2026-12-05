@@ -98,6 +98,12 @@ export function buildBilingualSalaryDigestText(params: SalaryDigestParams): stri
     if (payroll.allowances > 0) {
       lines.push(`  (भत्ते / Allowances: ${formatINR(payroll.allowances)})`);
     }
+    if ((payroll.pfEmployeeDeduction || 0) > 0) {
+      lines.push(`• PF कटौती (EPF): −${formatINR(payroll.pfEmployeeDeduction || 0)}`);
+    }
+    if ((payroll.esiEmployeeDeduction || 0) > 0) {
+      lines.push(`• ESI कटौती (ESIC): −${formatINR(payroll.esiEmployeeDeduction || 0)}`);
+    }
     if (payroll.advanceRecovery > 0) {
       lines.push(`• एडवांस कटौती: −${formatINR(payroll.advanceRecovery)}`);
     }
@@ -168,6 +174,12 @@ export function buildBilingualSalaryDigestText(params: SalaryDigestParams): stri
   }
   if (payroll.allowances > 0) {
     lines.push(`  (Allowances: ${formatINR(payroll.allowances)})`);
+  }
+  if ((payroll.pfEmployeeDeduction || 0) > 0) {
+    lines.push(`• Employee PF (EPF): −${formatINR(payroll.pfEmployeeDeduction || 0)}`);
+  }
+  if ((payroll.esiEmployeeDeduction || 0) > 0) {
+    lines.push(`• Employee ESI (ESIC): −${formatINR(payroll.esiEmployeeDeduction || 0)}`);
   }
   if (payroll.advanceRecovery > 0) {
     lines.push(`• Advance Deduction: −${formatINR(payroll.advanceRecovery)}`);
@@ -409,6 +421,12 @@ export function printBilingualPayslip(params: SalaryDigestParams): void {
                <div class="row"><span class="lbl">${isHi ? 'खाता / UPI' : 'Account / UPI'}</span><span class="val">${escapeHtml(employee?.bankAccountNumber ? `${employee.bankAccountNumber}${employee.bankIfsc ? ` (${employee.bankIfsc})` : ''}` : employee?.upiId || '—')}</span></div>`
             : ''
         }
+        ${
+          employee?.uanNumber?.trim() || employee?.esicNumber?.trim()
+            ? `<div class="row"><span class="lbl">${isHi ? 'EPF UAN नंबर' : 'EPF UAN No.'}</span><span class="val">${escapeHtml(employee?.uanNumber?.trim() || '—')}</span></div>
+               <div class="row"><span class="lbl">${isHi ? 'ESIC IP नंबर' : 'ESIC IP No.'}</span><span class="val">${escapeHtml(employee?.esicNumber?.trim() || '—')}</span></div>`
+            : ''
+        }
       </div>
 
       <div class="att">
@@ -448,6 +466,26 @@ export function printBilingualPayslip(params: SalaryDigestParams): void {
             <td>${isHi ? 'अन्य कटौती' : 'Other Deductions'}</td>
             <td class="num">${escapeHtml(formatINR(payroll.otherDeductions || 0))}</td>
           </tr>
+          ${
+            (payroll.pfEmployeeDeduction || 0) > 0 || (payroll.esiEmployeeDeduction || 0) > 0
+              ? `<tr>
+                  <td>${(payroll.pfEmployeeDeduction || 0) > 0 ? (isHi ? 'नियोक्ता PF अंशदान (जानकारी हेतु)' : 'Employer PF Share (Info)') : '—'}</td>
+                  <td class="num">${(payroll.pfEmployerContribution || 0) > 0 ? escapeHtml(formatINR(payroll.pfEmployerContribution || 0)) : '—'}</td>
+                  <td>${isHi ? 'कर्मचारी PF कटौती (EPF)' : 'Employee PF (EPF)'}</td>
+                  <td class="num">${escapeHtml(formatINR(payroll.pfEmployeeDeduction || 0))}</td>
+                </tr>
+                ${
+                  (payroll.esiEmployeeDeduction || 0) > 0 || (payroll.esiEmployerContribution || 0) > 0
+                    ? `<tr>
+                        <td>${isHi ? 'नियोक्ता ESI अंशदान (जानकारी हेतु)' : 'Employer ESI Share (Info)'}</td>
+                        <td class="num">${escapeHtml(formatINR(payroll.esiEmployerContribution || 0))}</td>
+                        <td>${isHi ? 'कर्मचारी ESI कटौती (ESIC)' : 'Employee ESI (ESIC)'}</td>
+                        <td class="num">${escapeHtml(formatINR(payroll.esiEmployeeDeduction || 0))}</td>
+                      </tr>`
+                    : ''
+                }`
+              : ''
+          }
           <tr>
             <th>${isHi ? 'कुल कमाई (Gross)' : 'Gross Earnings'}</th>
             <th class="num">${escapeHtml(formatINR(payroll.grossEarnings))}</th>
