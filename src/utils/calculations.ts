@@ -623,9 +623,10 @@ export function calculateLeaveBalance(
   const approved = leaves.filter(
     (l) => l.employeeId === employeeId && l.status === 'approved' && l.startDate.startsWith(yearPrefix)
   );
-  const used = {
+  const used: Record<string, number> = {
     casual: 0,
     sick: 0,
+    earned: 0,
     paid: 0,
     unpaid: 0,
     emergency: 0,
@@ -633,6 +634,27 @@ export function calculateLeaveBalance(
   for (const l of approved) {
     used[l.leaveType] = (used[l.leaveType] || 0) + l.days;
   }
+
+  const earnedQuotaBase = settings.earnedLeaveQuotaPerYear ?? settings.paidLeaveQuotaPerYear;
+  let carryForward = 0;
+  if (settings.leaveCarryForwardEnabled) {
+    const prevYearPrefix = `${year - 1}-`;
+    const prevApprovedEarned = leaves
+      .filter(
+        (l) =>
+          l.employeeId === employeeId &&
+          l.status === 'approved' &&
+          l.startDate.startsWith(prevYearPrefix) &&
+          (l.leaveType === 'earned' || l.leaveType === 'paid')
+      )
+      .reduce((s, l) => s + l.days, 0);
+    const unusedPrev = Math.max(0, earnedQuotaBase - prevApprovedEarned);
+    carryForward = Math.min(settings.maxCarryForwardDays ?? 10, unusedPrev);
+  }
+
+  const totalEarnedUsed = used.earned + used.paid;
+  const totalEarnedQuota = earnedQuotaBase + carryForward;
+
   return {
     casualQuota: settings.casualLeaveQuotaPerYear,
     casualUsed: used.casual,
@@ -640,9 +662,13 @@ export function calculateLeaveBalance(
     sickQuota: settings.sickLeaveQuotaPerYear,
     sickUsed: used.sick,
     sickRemaining: Math.max(0, settings.sickLeaveQuotaPerYear - used.sick),
-    paidQuota: settings.paidLeaveQuotaPerYear,
-    paidUsed: used.paid,
-    paidRemaining: Math.max(0, settings.paidLeaveQuotaPerYear - used.paid),
+    earnedQuota: totalEarnedQuota,
+    earnedUsed: totalEarnedUsed,
+    earnedRemaining: Math.max(0, totalEarnedQuota - totalEarnedUsed),
+    carryForwardDays: carryForward,
+    paidQuota: totalEarnedQuota,
+    paidUsed: totalEarnedUsed,
+    paidRemaining: Math.max(0, totalEarnedQuota - totalEarnedUsed),
     unpaidUsed: used.unpaid,
     emergencyUsed: used.emergency,
   };

@@ -3137,6 +3137,31 @@ export const PayrollView: React.FC = () => {
             <span>PDF</span>
           </button>
 
+          {/* Section 7 Guardrail: Flag excessive or unusual deductions before approval */}
+          {(() => {
+            const gross = displayRecord.grossEarnings || 0;
+            const totalDed = displayRecord.totalDeductions || 0;
+            const otherDed = displayRecord.otherDeductions || 0;
+            const highTotalRatio = gross > 0 && totalDed / gross > 0.45;
+            const highOtherRatio = gross > 0 && otherDed / gross > 0.25;
+            const nonPositiveNet = displayRecord.netSalary <= 0 && gross > 0;
+            if (!highTotalRatio && !highOtherRatio && !nonPositiveNet) return null;
+            return (
+              <div className="col-span-12 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-extrabold">Unusual Deduction Alert: </span>
+                  {nonPositiveNet
+                    ? 'Total deductions equal or exceed gross earnings (Net Salary is ₹0 or negative).'
+                    : highOtherRatio
+                    ? `Other deductions (${formatINR(otherDed)}) exceed 25% of gross earnings.`
+                    : `Total deductions (${formatINR(totalDed)}) exceed 45% of gross earnings (${Math.round((totalDed / gross) * 100)}%).`}{' '}
+                  Verify advance recovery and deduction entries before approving payroll.
+                </div>
+              </div>
+            );
+          })()}
+
           <button
             type="button"
             onClick={async () => {

@@ -356,6 +356,15 @@ export function calculatePayrollWithBreakdown(
   let payrollEndDate = input.payrollEndDate || '';
   let cycleNumber = input.cycleNumber || 1;
 
+  const effectiveSettings =
+    employee.salaryCycleModeOverride
+      ? {
+          ...settings,
+          payrollCycleMode: employee.salaryCycleModeOverride,
+          payrollCycleDay: employee.salaryCycleDayOverride || settings.payrollCycleDay,
+        }
+      : settings;
+
   if (!payrollStartDate || !payrollEndDate) {
     if (input.monthYYYYMM) {
       const daysInM = getDaysInMonth(input.monthYYYYMM);
@@ -364,7 +373,7 @@ export function calculatePayrollWithBreakdown(
     } else {
       const activeCycle = getCurrentEmployeePayrollCycle(
         employee.joiningDate,
-        settings,
+        effectiveSettings,
         referenceDateISO
       );
       payrollStartDate = activeCycle.startDate;
@@ -418,7 +427,9 @@ export function calculatePayrollWithBreakdown(
         rec.status === 'present' ||
         rec.status === 'half_day' ||
         rec.status === 'paid_leave' ||
-        (rec.status === 'medical_leave' && medicalPayFactor > 0)
+        rec.status === 'casual_leave' ||
+        rec.status === 'earned_leave' ||
+        ((rec.status === 'medical_leave' || rec.status === 'sick_leave') && medicalPayFactor > 0)
       ) {
         markedPayableDates.push(dateISO);
       }
@@ -479,9 +490,12 @@ export function calculatePayrollWithBreakdown(
           halfDays++;
           break;
         case 'paid_leave':
+        case 'casual_leave':
+        case 'earned_leave':
           paidLeaveDays++;
           break;
         case 'medical_leave':
+        case 'sick_leave':
           medicalLeaveDays++;
           break;
         case 'unpaid_leave':
@@ -499,12 +513,13 @@ export function calculatePayrollWithBreakdown(
       }
     } else if (leaveByDate.has(dateISO)) {
       const lv = leaveByDate.get(dateISO)!;
+      const unit = lv.isHalfDay ? 0.5 : 1;
       if (lv.leaveType === 'unpaid') {
-        unpaidLeaveDays++;
+        unpaidLeaveDays += unit;
       } else if (lv.leaveType === 'sick') {
-        medicalLeaveDays++;
+        medicalLeaveDays += unit;
       } else {
-        paidLeaveDays++;
+        paidLeaveDays += unit;
       }
     } else if (holidaySet.has(dateISO)) {
       if (isUnmarkedOffEarned(dateISO)) {

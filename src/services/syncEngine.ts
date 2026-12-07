@@ -41,6 +41,12 @@ const COLLECTION_TABLE_MAP = {
   payrolls: () => localDb.payrolls,
   salaryPayments: () => localDb.salaryPayments,
   advances: () => localDb.advances,
+  workTasks: () => localDb.workTasks,
+  overtimeEntries: () => localDb.overtimeEntries,
+  expenses: () => localDb.expenses,
+  safetyRecords: () => localDb.safetyRecords,
+  businessDocuments: () => localDb.businessDocuments,
+  announcements: () => localDb.announcements,
   auditLogs: () => localDb.auditLogs,
 } as const;
 
@@ -175,7 +181,7 @@ async function runFlushPass(): Promise<SyncRunResult> {
     return result;
   }
 
-  // Ensure employees & settings sync before dependent collections (attendance, leaves, payrolls, advances)
+  // Ensure employees & settings sync before dependent collections
   const priority: Record<SyncCollectionName, number> = {
     settings: 1,
     admins: 2,
@@ -185,9 +191,15 @@ async function runFlushPass(): Promise<SyncRunResult> {
     attendanceCorrections: 6,
     leaves: 7,
     advances: 8,
-    payrolls: 9,
-    salaryPayments: 10,
-    auditLogs: 11,
+    overtimeEntries: 9,
+    payrolls: 10,
+    salaryPayments: 11,
+    workTasks: 12,
+    expenses: 13,
+    safetyRecords: 14,
+    businessDocuments: 15,
+    announcements: 16,
+    auditLogs: 17,
   };
   pending.sort((a, b) => (priority[a.collection] - priority[b.collection]) || (a.queuedAt - b.queuedAt));
 
@@ -363,6 +375,12 @@ export async function pullCloudToLocal(role: UserRole): Promise<PullCloudResult>
     'payrolls',
     'salaryPayments',
     'advances',
+    'workTasks',
+    'overtimeEntries',
+    'expenses',
+    'safetyRecords',
+    'businessDocuments',
+    'announcements',
   ];
 
   if (isAdminRole) {
@@ -372,16 +390,24 @@ export async function pullCloudToLocal(role: UserRole): Promise<PullCloudResult>
   for (const colName of collectionsToPull) {
     try {
       const colRef = collection(db, colName);
-      let q;
+      const queryList = [];
       if (isBootstrapped) {
-        q = query(colRef);
+        queryList.push(query(colRef));
       } else if (isAdminRole) {
-        q = query(colRef, where('adminEmails', 'array-contains', email));
+        queryList.push(query(colRef, where('adminEmails', 'array-contains', email)));
+      } else if (colName === 'workTasks') {
+        queryList.push(query(colRef, where('assignedEmployeeUids', 'array-contains', uid)));
+      } else if (colName === 'announcements') {
+        queryList.push(query(colRef, where('audience', '==', 'all')));
+      } else if (colName === 'businessDocuments') {
+        queryList.push(query(colRef, where('employeeUid', '==', uid)));
+        queryList.push(query(colRef, where('employeeVisible', '==', true), where('employeeId', '==', '')));
       } else {
-        q = query(colRef, where('employeeUid', '==', uid));
+        queryList.push(query(colRef, where('employeeUid', '==', uid)));
       }
 
-      const snap = await getDocs(q);
+      const snaps = await Promise.all(queryList.map((q) => getDocs(q)));
+      const allDocs = snaps.flatMap((s) => s.docs);
       const table = COLLECTION_TABLE_MAP[colName]();
       const pendingQueueItems = await localDb.syncQueue
         .where('collection')
@@ -390,7 +416,7 @@ export async function pullCloudToLocal(role: UserRole): Promise<PullCloudResult>
       const pendingQueueKeys = new Set(pendingQueueItems.map((item) => item.id));
       const remoteIds = new Set<string>();
 
-      for (const docSnap of snap.docs) {
+      for (const docSnap of allDocs) {
         const remote = docSnap.data() as Record<string, unknown>;
         const docId = docSnap.id;
         remoteIds.add(docId);
@@ -989,8 +1015,14 @@ export async function pushAllLocalToCloud(): Promise<SyncRunResult> {
     'attendanceCorrections',
     'leaves',
     'advances',
+    'overtimeEntries',
     'payrolls',
     'salaryPayments',
+    'workTasks',
+    'expenses',
+    'safetyRecords',
+    'businessDocuments',
+    'announcements',
   ];
 
   const now = Date.now();
@@ -1020,6 +1052,87 @@ export async function pushAllLocalToCloud(): Promise<SyncRunResult> {
   return flushSyncQueue();
 }
 
+export interface WorkspaceBackupPayload {
+  version: number;
+  exportedAtIso: string;
+  businessName: string;
+  collections: Partial<Record<SyncCollectionName, Array<Record<string, unknown>>>>;
+}
+
+export async function exportWorkspaceBackupJson(businessName: string): Promise<string> {
+  const backupCols: SyncCollectionName[] = [
+    'settings',
+    'employees',
+    'attendance',
+    'attendanceCorrections',
+    'leaves',
+    'payrolls',
+    'salaryPayments',
+    'advances',
+    'workTasks',
+    'overtimeEntries',
+    'expenses',
+    'safetyRecords',
+    'businessDocuments',
+    'announcements',
+  ];
+  const collections: WorkspaceBackupPayload['collections'] = {};
+  for (const col of backupCols) {
+    const table = COLLECTION_TABLE_MAP[col]();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    collections[col] = (await (table as any).toArray()) as Array<Record<string, unknown>>;
+  }
+  const payload: WorkspaceBackupPayload = {
+    version: 3,
+    exportedAtIso: new Date().toISOString(),
+    businessName,
+    collections,
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export async function restoreWorkspaceBackupJson(
+  jsonText: string
+): Promise<{ restoredCount: number; collectionsRestored: number }> {
+  const parsed = JSON.parse(jsonText) as WorkspaceBackupPayload;
+  if (!parsed || typeof parsed !== 'object' || !parsed.collections) {
+    throw new Error('Invalid backup file format.');
+  }
+  const allowedCols: SyncCollectionName[] = [
+    'settings',
+    'employees',
+    'attendance',
+    'attendanceCorrections',
+    'leaves',
+    'payrolls',
+    'salaryPayments',
+    'advances',
+    'workTasks',
+    'overtimeEntries',
+    'expenses',
+    'safetyRecords',
+    'businessDocuments',
+    'announcements',
+  ];
+  let restoredCount = 0;
+  let collectionsRestored = 0;
+  const now = Date.now();
+
+  for (const col of allowedCols) {
+    const rows = parsed.collections[col];
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+    collectionsRestored++;
+    for (const row of rows) {
+      const docId = String(row.id || '');
+      if (!docId) continue;
+      const stamped = { ...row, clientUpdatedAt: Math.max(Number(row.clientUpdatedAt || 0), now) };
+      await saveLocalAndQueue(col, docId, stamped, 0);
+      restoredCount++;
+    }
+  }
+  return { restoredCount, collectionsRestored };
+}
+
 export interface RecoverableEntry {
   id: string;
   type: 'advance' | 'attendance';
@@ -1039,6 +1152,9 @@ const VALID_ATT_STATUSES = new Set<AttendanceStatus>([
   'absent',
   'half_day',
   'paid_leave',
+  'casual_leave',
+  'sick_leave',
+  'earned_leave',
   'medical_leave',
   'unpaid_leave',
   'weekly_off',

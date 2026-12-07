@@ -7,11 +7,18 @@ export type UserRole =
 
 export type AppTab =
   | 'dashboard'
-  | 'employees'
   | 'attendance'
-  | 'leaves'
+  | 'employees'
   | 'payroll'
+  | 'more'
+  | 'leaves'
   | 'advances'
+  | 'daily_work'
+  | 'overtime'
+  | 'expenses'
+  | 'safety'
+  | 'documents'
+  | 'announcements'
   | 'reports'
   | 'admins'
   | 'settings';
@@ -24,13 +31,16 @@ export type EndOfMonthPolicy = 'clamp_to_month_end' | 'roll_to_first_next_month'
 
 export type MedicalLeavePayMode = 'paid' | 'half_paid' | 'unpaid';
 
-export type EmployeeStatus = 'active' | 'inactive' | 'terminated';
+export type EmployeeStatus = 'active' | 'inactive' | 'terminated' | 'archived';
 
 export type AttendanceStatus =
   | 'present'
   | 'absent'
   | 'half_day'
   | 'paid_leave'
+  | 'casual_leave'
+  | 'sick_leave'
+  | 'earned_leave'
   | 'medical_leave'
   | 'unpaid_leave'
   | 'weekly_off'
@@ -38,7 +48,7 @@ export type AttendanceStatus =
 
 export type AttendanceMethod = 'manual' | 'mobile' | 'gps' | 'qr' | 'biometric';
 
-export type LeaveType = 'casual' | 'sick' | 'paid' | 'unpaid' | 'emergency';
+export type LeaveType = 'casual' | 'sick' | 'earned' | 'paid' | 'unpaid' | 'emergency';
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
 
@@ -65,6 +75,32 @@ export interface WorkplaceLocation {
 export interface PublicHoliday {
   date: string; // YYYY-MM-DD
   name: string;
+}
+
+export interface ShiftTemplate {
+  id: string;
+  name: string;
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  workingHours: number;
+  graceMinutes: number;
+  isNightShift?: boolean;
+}
+
+export interface NotificationPreferences {
+  leaveAlerts: boolean;
+  expenseAlerts: boolean;
+  expiryAlerts: boolean;
+  taskAlerts: boolean;
+  overtimeAlerts: boolean;
+}
+
+export interface EmployeePermissionConfig {
+  canApplyLeave: boolean;
+  canSubmitExpense: boolean;
+  canRequestAdvance: boolean;
+  canUpdateTasks: boolean;
+  canViewDocuments: boolean;
 }
 
 export type SalaryTemplateEmploymentType =
@@ -95,6 +131,9 @@ export interface BusinessSettings {
   businessName: string;
   businessLogoUrl: string;
   officeAddress: string;
+  contactPhone?: string;
+  contactEmail?: string;
+  gstNumber?: string;
   workplaceLocations: WorkplaceLocation[];
   defaultRadiusMeters: number;
   workStartTime: string; // HH:mm
@@ -106,12 +145,16 @@ export interface BusinessSettings {
   overtimeMultiplier: number;
   weeklyOffDays: number[]; // 0=Sunday..6=Saturday
   publicHolidays: PublicHoliday[];
+  shiftTemplates?: ShiftTemplate[];
   salaryCalculationMethod: SalaryCalculationMethod;
   payrollCycleMode: PayrollCycleMode;
   endOfMonthPolicy: EndOfMonthPolicy;
   paidLeaveQuotaPerYear: number;
   casualLeaveQuotaPerYear: number;
   sickLeaveQuotaPerYear: number;
+  earnedLeaveQuotaPerYear?: number;
+  leaveCarryForwardEnabled?: boolean;
+  maxCarryForwardDays?: number;
   medicalLeavePayMode?: MedicalLeavePayMode;
   perfectAttendanceBonusAmount?: number;
   advanceRiskThresholdPct?: number;
@@ -131,6 +174,8 @@ export interface BusinessSettings {
   esiEmployeeRatePct?: number;
   esiEmployerRatePct?: number;
   esiWageCeiling?: number;
+  notificationPrefs?: NotificationPreferences;
+  employeePermissions?: EmployeePermissionConfig;
   payrollCycleDay: number;
   currency: string;
   dateFormat: string;
@@ -168,6 +213,15 @@ export interface AdminInvite {
   updatedAt?: unknown;
 }
 
+export interface SalaryRevisionEntry {
+  id: string;
+  effectiveDate: string; // YYYY-MM-DD
+  previousSalary: number;
+  newSalary: number;
+  reason: string;
+  approvedBy: string;
+}
+
 export interface Employee {
   id: string;
   employeeCode: string;
@@ -187,6 +241,14 @@ export interface Employee {
   shiftEndTime: string;
   weeklyOff: string;
   overtimeRatePerHour: number;
+  salaryCycleModeOverride?: '' | PayrollCycleMode;
+  salaryCycleDayOverride?: number;
+  salaryRevisions?: SalaryRevisionEntry[];
+  resignationDate?: string;
+  lastWorkingDate?: string;
+  finalSettlementStatus?: '' | 'pending' | 'settled';
+  finalSettlementAmount?: number;
+  finalSettlementNotes?: string;
   bankName: string;
   bankAccountNumber: string;
   bankIfsc: string;
@@ -280,6 +342,8 @@ export interface LeaveRequest {
   startDate: string;
   endDate: string;
   days: number;
+  isHalfDay?: boolean;
+  halfDaySession?: '' | 'first_half' | 'second_half';
   reason: string;
   status: ApprovalStatus;
   approvedBy: string;
@@ -372,6 +436,15 @@ export interface SalaryPayment {
   updatedAt?: unknown;
 }
 
+export interface AdvanceRepaymentEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  amount: number;
+  mode: 'payroll_deduction' | 'cash' | 'upi' | 'bank_transfer' | 'other';
+  reference: string;
+  recordedBy: string;
+}
+
 export interface SalaryAdvance {
   id: string;
   employeeId: string;
@@ -384,7 +457,196 @@ export interface SalaryAdvance {
   outstandingBalance: number;
   reason: string;
   status: 'active' | 'settled';
+  approvalStatus?: ApprovalStatus;
+  approvedBy?: string;
+  repaymentHistory?: AdvanceRepaymentEntry[];
   recordedBy: string;
+  adminEmails: string[];
+  clientUpdatedAt: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+// --- NEW OPERATIONAL MODULES ---
+
+export type WorkTaskCategory =
+  | 'loading'
+  | 'unloading'
+  | 'warehouse'
+  | 'fire_extinguisher'
+  | 'office'
+  | 'cleaning'
+  | 'maintenance'
+  | 'general'
+  | 'other';
+
+export type WorkTaskPriority = 'low' | 'medium' | 'high' | 'urgent';
+
+export type WorkTaskStatus = 'assigned' | 'in_progress' | 'completed' | 'verified';
+
+export interface WorkTaskHistoryEntry {
+  at: string; // ISO string
+  by: string;
+  note: string;
+}
+
+export interface DailyWorkTask {
+  id: string;
+  taskCode: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  employeeId: string; // Primary assignee employeeId
+  employeeUid: string; // Primary assignee uid
+  assignedEmployeeIds: string[]; // Max 15
+  assignedEmployeeNames: string[]; // Max 15
+  assignedEmployeeUids: string[]; // Max 15
+  category: WorkTaskCategory;
+  description: string;
+  startTime: string; // HH:mm
+  expectedCompletion: string; // HH:mm or YYYY-MM-DD HH:mm
+  actualCompletion: string;
+  supervisor: string;
+  priority: WorkTaskPriority;
+  status: WorkTaskStatus;
+  acknowledgedByEmployee: boolean;
+  remarks: string;
+  clarificationRequest: string;
+  photoUrl: string;
+  history: WorkTaskHistoryEntry[]; // Max 20
+  createdBy: string;
+  verifiedBy: string;
+  adminEmails: string[];
+  clientUpdatedAt: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type OvertimeDutyType = 'regular_ot' | 'sunday_duty' | 'holiday_duty' | 'night_duty';
+
+export interface OvertimeEntry {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  employeeUid: string;
+  date: string; // YYYY-MM-DD
+  regularShift: string;
+  additionalHours: number;
+  dutyType: OvertimeDutyType;
+  reason: string;
+  hourlyRate: number;
+  payableAmount: number;
+  status: ApprovalStatus;
+  approvedBy: string;
+  reviewNote: string;
+  linkedPayrollId: string; // Ensures approved OT links to payroll exactly once
+  adminEmails: string[];
+  clientUpdatedAt: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type ExpenseCategory = 'food' | 'travel' | 'fuel' | 'mobile' | 'medical' | 'other';
+
+export type ExpenseStatus =
+  | 'submitted'
+  | 'under_review'
+  | 'approved'
+  | 'rejected'
+  | 'payment_pending'
+  | 'reimbursed';
+
+export interface ExpenseClaim {
+  id: string;
+  claimCode: string;
+  expenseScope: 'employee' | 'business';
+  employeeId: string;
+  employeeName: string;
+  employeeUid: string;
+  expenseDate: string; // YYYY-MM-DD
+  category: ExpenseCategory;
+  amount: number;
+  description: string;
+  receiptUrl: string;
+  status: ExpenseStatus;
+  approvedBy: string;
+  reviewNote: string;
+  reimbursementDate: string;
+  reimbursementMethod: PaymentMethod;
+  transactionRef: string;
+  duplicateKey: string;
+  adminEmails: string[];
+  clientUpdatedAt: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type SafetyRecordType = 'training' | 'ppe' | 'incident';
+
+export type SafetyRecordStatus = 'active' | 'expiring' | 'completed' | 'open' | 'resolved';
+
+export interface SafetyRecord {
+  id: string;
+  recordType: SafetyRecordType;
+  employeeId: string;
+  employeeName: string;
+  employeeUid: string;
+  title: string;
+  category: string;
+  date: string; // YYYY-MM-DD
+  expiryOrReplacementDate: string; // YYYY-MM-DD or ''
+  quantity: number;
+  severity: '' | 'low' | 'medium' | 'high';
+  status: SafetyRecordStatus;
+  trainerOrIssuer: string;
+  correctiveAction: string;
+  acknowledgedByEmployee: boolean;
+  acknowledgedAt: string;
+  notes: string;
+  attachmentUrl: string;
+  adminEmails: string[];
+  clientUpdatedAt: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type BusinessDocumentCategory =
+  | 'employment'
+  | 'safety'
+  | 'training'
+  | 'expense'
+  | 'business';
+
+export interface BusinessDocument {
+  id: string;
+  title: string;
+  category: BusinessDocumentCategory;
+  employeeId: string; // '' for company-wide document
+  employeeName: string;
+  employeeUid: string;
+  documentNumber: string;
+  issueDate: string; // YYYY-MM-DD
+  expiryDate: string; // YYYY-MM-DD or ''
+  fileUrl: string;
+  employeeVisible: boolean;
+  notes: string;
+  uploadedBy: string;
+  adminEmails: string[];
+  clientUpdatedAt: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface Announcement {
+  id: string;
+  title: string;
+  message: string;
+  priority: 'normal' | 'important' | 'urgent';
+  audience: 'all' | 'admins';
+  publishedBy: string;
+  publishedDate: string; // YYYY-MM-DD
+  expiresOn: string; // YYYY-MM-DD or ''
+  pinned: boolean;
+  active: boolean;
   adminEmails: string[];
   clientUpdatedAt: number;
   createdAt?: unknown;
@@ -416,6 +678,12 @@ export type SyncCollectionName =
   | 'payrolls'
   | 'salaryPayments'
   | 'advances'
+  | 'workTasks'
+  | 'overtimeEntries'
+  | 'expenses'
+  | 'safetyRecords'
+  | 'businessDocuments'
+  | 'announcements'
   | 'auditLogs';
 
 export interface SyncQueueItem {

@@ -93,6 +93,10 @@ import { EmployeeDocumentsExportModal } from './employees/EmployeeDocumentsExpor
 import { SalaryPaymentModal } from './payroll/SalaryPaymentModal';
 import { BilingualDigestModal } from './payroll/BilingualDigestModal';
 import { isValidAadhaarNumber, normalizeAadhaarDigits } from '../utils/aadhaarOffline';
+import {
+  EmployeeExtraProfilePanels,
+  EmployeeLifecyclePanel,
+} from './employees/EmployeeExtraProfilePanels';
 
 const EMPTY_FORM = (nextCode: string): Omit<Employee, 'adminEmails' | 'clientUpdatedAt'> => ({
   id: nextCode,
@@ -165,6 +169,10 @@ type ProfileSubTab =
   | 'employment'
   | 'salary'
   | 'attendance'
+  | 'leave'
+  | 'advances'
+  | 'work_history'
+  | 'expenses'
   | 'documents';
 
 type RegistrationTab = 'personal' | 'job' | 'kyc' | 'bank';
@@ -2291,6 +2299,49 @@ export const EmployeesView: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Individual Salary Cycle Configuration (Section 4 & 7) */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-extrabold text-[#1E293B] dark:text-slate-200 mb-1.5">
+                      Salary Cycle Rule
+                    </label>
+                    <select
+                      value={form.salaryCycleModeOverride || ''}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          salaryCycleModeOverride: e.target.value as '' | 'joining_date' | 'fixed_day',
+                        })
+                      }
+                      className="w-full px-3 py-2.5 min-h-[46px] text-xs font-bold border border-[#D4E3F8] dark:border-slate-700 rounded-2xl bg-[#F5F9FF] dark:bg-slate-800 text-slate-900 dark:text-white"
+                    >
+                      <option value="">Company Default ({settings.payrollCycleMode === 'joining_date' ? 'Joining Date' : `Fixed Day ${settings.payrollCycleDay}`})</option>
+                      <option value="joining_date">Employee Joining Date Cycle</option>
+                      <option value="fixed_day">Custom Fixed Cycle Day</option>
+                    </select>
+                  </div>
+                  {form.salaryCycleModeOverride === 'fixed_day' && (
+                    <div>
+                      <label className="block text-xs font-extrabold text-[#1E293B] dark:text-slate-200 mb-1.5">
+                        Cycle Start Day (1–31)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={31}
+                        value={form.salaryCycleDayOverride ?? settings.payrollCycleDay ?? 1}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            salaryCycleDayOverride: Math.max(1, Math.min(31, Number(e.target.value) || 1)),
+                          })
+                        }
+                        className="w-full px-3 py-2.5 min-h-[46px] text-sm font-mono font-semibold border border-[#D4E3F8] dark:border-slate-700 rounded-2xl bg-[#F5F9FF] dark:bg-slate-800 text-slate-900 dark:text-white"
+                      />
+                    </div>
+                  )}
+                </div>
+
                 {/* Weekly Off Tappable Day Bar */}
                 <div>
                   <label className="block text-xs font-extrabold text-[#1E293B] dark:text-slate-200 mb-1.5">
@@ -3475,11 +3526,15 @@ export const EmployeesView: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => navigateTo('advances')}
-            className="rounded-2xl bg-gradient-to-b from-[#DFFCE8] to-[#C0F4D1] dark:from-emerald-950/70 dark:to-emerald-900/40 border border-emerald-200/70 dark:border-emerald-800/70 p-2.5 flex flex-col items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95"
+            onClick={() => setProfileTab('advances')}
+            className={`rounded-2xl bg-gradient-to-b from-[#DFFCE8] to-[#C0F4D1] dark:from-emerald-950/70 dark:to-emerald-900/40 border p-2.5 flex flex-col items-center justify-center gap-1.5 shadow-2xs transition-all active:scale-95 ${
+              profileTab === 'advances'
+                ? 'border-emerald-500 ring-2 ring-emerald-500/20'
+                : 'border-emerald-200/70 dark:border-emerald-800/70'
+            }`}
           >
             <HandCoins className="w-5 h-5 text-emerald-600 dark:text-emerald-300" />
-            <span className="text-[11px] font-bold text-slate-800 dark:text-emerald-100">Advance</span>
+            <span className="text-[11px] font-bold text-slate-800 dark:text-emerald-100">Advances</span>
           </button>
 
           <button
@@ -3531,7 +3586,12 @@ export const EmployeesView: React.FC = () => {
               type="button"
               onClick={() => setMoreMenuOpen((v) => !v)}
               className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
-                profileTab === 'attendance' || profileTab === 'documents'
+                profileTab === 'attendance' ||
+                profileTab === 'leave' ||
+                profileTab === 'advances' ||
+                profileTab === 'work_history' ||
+                profileTab === 'expenses' ||
+                profileTab === 'documents'
                   ? 'bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white shadow-xs'
                   : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800'
               }`}
@@ -3539,6 +3599,14 @@ export const EmployeesView: React.FC = () => {
               <span>
                 {profileTab === 'attendance'
                   ? 'Attendance'
+                  : profileTab === 'leave'
+                  ? 'Leave'
+                  : profileTab === 'advances'
+                  ? 'Advances'
+                  : profileTab === 'work_history'
+                  ? 'Work History'
+                  : profileTab === 'expenses'
+                  ? 'Expenses'
                   : profileTab === 'documents'
                   ? 'Documents'
                   : 'More'}
@@ -3549,7 +3617,7 @@ export const EmployeesView: React.FC = () => {
             {moreMenuOpen && (
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setMoreMenuOpen(false)} />
-                <div className="absolute right-0 mt-1.5 w-44 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl z-40 py-1.5 text-xs">
+                <div className="absolute right-0 mt-1.5 w-48 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl z-40 py-1.5 text-xs">
                   <button
                     type="button"
                     onClick={() => {
@@ -3559,6 +3627,46 @@ export const EmployeesView: React.FC = () => {
                     className="w-full px-3.5 py-2 text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                   >
                     Attendance Logs ({empAttendance.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileTab('leave');
+                      setMoreMenuOpen(false);
+                    }}
+                    className="w-full px-3.5 py-2 text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    Leave &amp; Balances
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileTab('advances');
+                      setMoreMenuOpen(false);
+                    }}
+                    className="w-full px-3.5 py-2 text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    Salary Advances
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileTab('work_history');
+                      setMoreMenuOpen(false);
+                    }}
+                    className="w-full px-3.5 py-2 text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    Work History
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileTab('expenses');
+                      setMoreMenuOpen(false);
+                    }}
+                    className="w-full px-3.5 py-2 text-left font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    Expense Claims
                   </button>
                   <button
                     type="button"
@@ -3577,7 +3685,10 @@ export const EmployeesView: React.FC = () => {
         </div>
 
         {/* Period Switcher Bar (Overview, Employment, Salary, Attendance) */}
-        {profileTab !== 'personal' && profileTab !== 'documents' && (
+        {(profileTab === 'overview' ||
+          profileTab === 'employment' ||
+          profileTab === 'salary' ||
+          profileTab === 'attendance') && (
           <div
             className={`rounded-2xl border p-2.5 shadow-2xs flex items-center justify-between gap-2 transition-colors ${
               isViewingCurrentCycle
@@ -4360,7 +4471,16 @@ export const EmployeesView: React.FC = () => {
                 </div>
               </div>
             </div>
+            <EmployeeLifecyclePanel employee={selectedProfile} canManage={canEdit} />
           </div>
+        )}
+
+        {/* EXTRA PROFILE TABS: LEAVE, ADVANCES, WORK HISTORY, EXPENSES (Section 4) */}
+        {(profileTab === 'leave' ||
+          profileTab === 'advances' ||
+          profileTab === 'work_history' ||
+          profileTab === 'expenses') && (
+          <EmployeeExtraProfilePanels employee={selectedProfile} activeTab={profileTab} />
         )}
 
         {/* ============================================================ */}

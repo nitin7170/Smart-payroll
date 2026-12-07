@@ -74,6 +74,8 @@ export const SettingsView: React.FC = () => {
     saveSettings,
     saveEmployee,
     pushDeviceDataToCloud,
+    exportBackupJson,
+    importBackupJson,
     clearAttendanceAndSalaryEntries,
     notify,
   } = useApp();
@@ -84,6 +86,11 @@ export const SettingsView: React.FC = () => {
   const [form, setForm] = useState<BusinessSettings>(settings);
   const [activeSection, setActiveSection] = useState<SettingsSectionId | null>(null);
   const [saving, setSaving] = useState(false);
+  const [newShiftName, setNewShiftName] = useState('');
+  const [newShiftStart, setNewShiftStart] = useState('09:00');
+  const [newShiftEnd, setNewShiftEnd] = useState('18:00');
+  const [newShiftNight, setNewShiftNight] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
 
   // Per-employee hourly overtime rate drafts (keyed by employee ID)
   const [otDraftRates, setOtDraftRates] = useState<Record<string, string>>({});
@@ -605,6 +612,51 @@ export const SettingsView: React.FC = () => {
                 className="w-full px-3.5 py-2.5 text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50/70 dark:bg-slate-800 text-slate-900 dark:text-white"
               />
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
+                  Contact Phone
+                </label>
+                <input
+                  type="text"
+                  disabled={!canEdit}
+                  maxLength={30}
+                  value={form.contactPhone || ''}
+                  onChange={(e) => setForm({ ...form, contactPhone: e.target.value })}
+                  placeholder="+91 98XXXXXXXX"
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50/70 dark:bg-slate-800 text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
+                  Contact Email
+                </label>
+                <input
+                  type="email"
+                  disabled={!canEdit}
+                  maxLength={120}
+                  value={form.contactEmail || ''}
+                  onChange={(e) => setForm({ ...form, contactEmail: e.target.value })}
+                  placeholder="office@jaingases.in"
+                  className="w-full px-3.5 py-2.5 text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50/70 dark:bg-slate-800 text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
+                  GSTIN / Reg. Number
+                </label>
+                <input
+                  type="text"
+                  disabled={!canEdit}
+                  maxLength={30}
+                  value={form.gstNumber || ''}
+                  onChange={(e) => setForm({ ...form, gstNumber: e.target.value.toUpperCase() })}
+                  placeholder="Optional GSTIN"
+                  className="w-full px-3.5 py-2.5 font-mono text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50/70 dark:bg-slate-800 text-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -673,6 +725,89 @@ export const SettingsView: React.FC = () => {
                 className="w-full px-3.5 py-2.5 font-mono text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50/70 dark:bg-slate-800 text-slate-900 dark:text-white"
               />
             </div>
+          </div>
+
+          {/* Named Multi-Shift Templates (Section 15) */}
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            <div className="font-display font-extrabold text-sm text-[#0F1F3D] dark:text-white">
+              Named Shift Templates
+            </div>
+            {(form.shiftTemplates || []).length > 0 && (
+              <div className="space-y-1.5">
+                {(form.shiftTemplates || []).map((st) => (
+                  <div
+                    key={st.id}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700"
+                  >
+                    <div>
+                      <span className="font-bold text-slate-900 dark:text-white">{st.name}</span>{' '}
+                      <span className="font-mono text-slate-500">
+                        {st.startTime} – {st.endTime} ({st.workingHours}h){st.isNightShift ? ' · Night' : ''}
+                      </span>
+                    </div>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm({
+                            ...form,
+                            shiftTemplates: (form.shiftTemplates || []).filter((x) => x.id !== st.id),
+                          })
+                        }
+                        className="text-rose-600 hover:underline font-bold"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {canEdit && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
+                <input
+                  type="text"
+                  value={newShiftName}
+                  onChange={(e) => setNewShiftName(e.target.value)}
+                  placeholder="Shift name (e.g. Morning)"
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
+                <input
+                  type="time"
+                  value={newShiftStart}
+                  onChange={(e) => setNewShiftStart(e.target.value)}
+                  className="px-3 py-2 font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
+                <input
+                  type="time"
+                  value={newShiftEnd}
+                  onChange={(e) => setNewShiftEnd(e.target.value)}
+                  className="px-3 py-2 font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newShiftName.trim()) return;
+                    const hrs = computeShiftDurationHours(newShiftStart, newShiftEnd) || 9;
+                    const tpl = {
+                      id: `shift_${Date.now()}`,
+                      name: newShiftName.trim(),
+                      startTime: newShiftStart,
+                      endTime: newShiftEnd,
+                      workingHours: hrs,
+                      graceMinutes: form.gracePeriodMinutes || 15,
+                      isNightShift: newShiftNight,
+                    };
+                    setForm({ ...form, shiftTemplates: [...(form.shiftTemplates || []), tpl] });
+                    setNewShiftName('');
+                    setNewShiftNight(false);
+                  }}
+                  className="px-3 py-2 rounded-xl bg-blue-600 text-white font-bold"
+                >
+                  + Add Shift
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1029,6 +1164,61 @@ export const SettingsView: React.FC = () => {
             </div>
             <div>
               <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
+                Annual Earned Leave (EL) Quota (Days)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={60}
+                disabled={!canEdit}
+                value={form.earnedLeaveQuotaPerYear ?? form.paidLeaveQuotaPerYear}
+                onChange={(e) =>
+                  setForm({
+                    ...form,
+                    earnedLeaveQuotaPerYear: Math.max(0, Number(e.target.value) || 0),
+                  })
+                }
+                className="w-full px-3.5 py-2.5 font-mono text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50/70 dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-50"
+              />
+            </div>
+            <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!canEdit}
+                  checked={Boolean(form.leaveCarryForwardEnabled)}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      leaveCarryForwardEnabled: e.target.checked,
+                      maxCarryForwardDays: form.maxCarryForwardDays ?? 10,
+                    })
+                  }
+                  className="w-4 h-4 accent-[#0062E6] rounded"
+                />
+                <span className="font-bold text-slate-700 dark:text-slate-200">
+                  Enable Annual Leave Carry-Forward
+                </span>
+              </label>
+              {form.leaveCarryForwardEnabled && (
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] text-slate-500">Max days:</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={60}
+                    disabled={!canEdit}
+                    value={form.maxCarryForwardDays ?? 10}
+                    onChange={(e) =>
+                      setForm({ ...form, maxCarryForwardDays: Math.max(0, Number(e.target.value) || 0) })
+                    }
+                    className="w-20 px-2.5 py-1.5 font-mono text-xs border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900"
+                  />
+                </div>
+              )}
+            </div>
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-200 mb-1.5">
                 Perfect Attendance Monthly Bonus (₹)
               </label>
               <input
@@ -1279,6 +1469,85 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
 
+          {/* Notification Preferences & Employee Self-Service Permissions (Section 15) */}
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="p-3.5 rounded-2xl bg-slate-50/80 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2">
+              <div className="font-display font-extrabold text-xs text-[#0F1F3D] dark:text-white">
+                Employee Self-Service Permissions
+              </div>
+              {(
+                [
+                  { key: 'canApplyLeave', label: 'Employees can apply for leave' },
+                  { key: 'canSubmitExpense', label: 'Employees can submit expense claims' },
+                  { key: 'canRequestAdvance', label: 'Employees can request salary advance' },
+                  { key: 'canUpdateTasks', label: 'Employees can update assigned tasks' },
+                  { key: 'canViewDocuments', label: 'Employees can access shared documents' },
+                ] as const
+              ).map((perm) => (
+                <label key={perm.key} className="flex items-center gap-2 cursor-pointer text-[11px]">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit}
+                    checked={form.employeePermissions?.[perm.key] !== false}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        employeePermissions: {
+                          canApplyLeave: form.employeePermissions?.canApplyLeave !== false,
+                          canSubmitExpense: form.employeePermissions?.canSubmitExpense !== false,
+                          canRequestAdvance: form.employeePermissions?.canRequestAdvance !== false,
+                          canUpdateTasks: form.employeePermissions?.canUpdateTasks !== false,
+                          canViewDocuments: form.employeePermissions?.canViewDocuments !== false,
+                          [perm.key]: e.target.checked,
+                        },
+                      })
+                    }
+                    className="w-4 h-4 accent-[#0062E6] rounded"
+                  />
+                  <span className="text-slate-700 dark:text-slate-200 font-medium">{perm.label}</span>
+                </label>
+              ))}
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-50/80 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2">
+              <div className="font-display font-extrabold text-xs text-[#0F1F3D] dark:text-white">
+                Admin Alert &amp; Notification Preferences
+              </div>
+              {(
+                [
+                  { key: 'leaveAlerts', label: 'Pending leave approval alerts' },
+                  { key: 'expenseAlerts', label: 'Pending expense claim alerts' },
+                  { key: 'expiryAlerts', label: 'Document & license expiry alerts' },
+                  { key: 'taskAlerts', label: 'Daily work task reminders' },
+                  { key: 'overtimeAlerts', label: 'Overtime / extra duty review alerts' },
+                ] as const
+              ).map((pref) => (
+                <label key={pref.key} className="flex items-center gap-2 cursor-pointer text-[11px]">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit}
+                    checked={form.notificationPrefs?.[pref.key] !== false}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        notificationPrefs: {
+                          leaveAlerts: form.notificationPrefs?.leaveAlerts !== false,
+                          expenseAlerts: form.notificationPrefs?.expenseAlerts !== false,
+                          expiryAlerts: form.notificationPrefs?.expiryAlerts !== false,
+                          taskAlerts: form.notificationPrefs?.taskAlerts !== false,
+                          overtimeAlerts: form.notificationPrefs?.overtimeAlerts !== false,
+                          [pref.key]: e.target.checked,
+                        },
+                      })
+                    }
+                    className="w-4 h-4 accent-[#0062E6] rounded"
+                  />
+                  <span className="text-slate-700 dark:text-slate-200 font-medium">{pref.label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
           <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
             <strong className="text-[#0F1F3D] dark:text-white">Currency &amp; Cycle Policy:</strong>{' '}
             {form.currency} (₹) · {form.dateFormat}. Individual joining-date cycles start on each employee&apos;s
@@ -1416,6 +1685,64 @@ export const SettingsView: React.FC = () => {
               <RefreshCw className={`w-4 h-4 ${isSyncing ? 'animate-spin' : ''}`} />
               <span>{isSyncing ? 'Uploading to Cloud...' : 'Push All Local Data to Cloud Now'}</span>
             </button>
+          </div>
+        </div>
+
+        {/* Full Workspace JSON Backup Export & Restore (Section 15 & 17) */}
+        <div className="bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-900/60 rounded-3xl overflow-hidden shadow-[0_4px_16px_rgba(15,23,42,0.05)]">
+          <div className="bg-gradient-to-r from-[#EBFBF2] to-[#F4FDF8] dark:from-emerald-950/45 dark:to-slate-900 px-5 py-4 border-b border-emerald-100 dark:border-emerald-900/50">
+            <h3 className="font-display font-extrabold text-sm sm:text-base text-[#0F1F3D] dark:text-white">
+              Full Data Backup &amp; Restore (JSON)
+            </h3>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+              Download a complete offline backup of all Jain Gases Agency records or restore from a previous backup file.
+            </p>
+          </div>
+          <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              disabled={backupBusy}
+              onClick={async () => {
+                setBackupBusy(true);
+                try {
+                  const jsonText = await exportBackupJson();
+                  const blob = new Blob([jsonText], { type: 'application/json' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `JainGases_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  notify('Full workspace backup downloaded.', 'success');
+                } finally {
+                  setBackupBusy(false);
+                }
+              }}
+              className="min-h-[44px] px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold disabled:opacity-50"
+            >
+              Download JSON Backup
+            </button>
+            <label className="cursor-pointer min-h-[44px] px-4 py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-extrabold flex items-center justify-center hover:bg-slate-200/70">
+              <span>{backupBusy ? 'Restoring...' : 'Restore from JSON File'}</span>
+              <input
+                type="file"
+                accept="application/json,.json"
+                disabled={backupBusy}
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  setBackupBusy(true);
+                  try {
+                    const txt = await file.text();
+                    await importBackupJson(txt);
+                  } finally {
+                    setBackupBusy(false);
+                    e.target.value = '';
+                  }
+                }}
+              />
+            </label>
           </div>
         </div>
 

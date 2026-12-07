@@ -2,8 +2,10 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
+  Briefcase,
   Calculator,
   Calendar,
+  CalendarOff,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -11,9 +13,11 @@ import {
   HandCoins,
   IndianRupee,
   MapPin,
+  Megaphone,
   Plane,
   Printer,
   QrCode,
+  Receipt,
   Settings,
   ShieldAlert,
   Smartphone,
@@ -81,6 +85,9 @@ export const DashboardView: React.FC = () => {
     payrolls,
     salaryPayments,
     corrections,
+    workTasks,
+    expenses,
+    announcements,
     settings,
     currentUserProfile,
     role,
@@ -123,6 +130,9 @@ export const DashboardView: React.FC = () => {
     const onLeave = todayAttendance.filter(
       (a) =>
         a.status === 'paid_leave' ||
+        a.status === 'casual_leave' ||
+        a.status === 'sick_leave' ||
+        a.status === 'earned_leave' ||
         a.status === 'medical_leave' ||
         a.status === 'unpaid_leave'
     ).length;
@@ -131,6 +141,35 @@ export const DashboardView: React.FC = () => {
     const totalStaff = activeEmployees.length;
     return { present, absent, onLeave, unmarked, totalStaff };
   }, [todayAttendance, activeEmployees]);
+
+  // Operational summary counters from live database records (Section 3)
+  const operationalSummary = useMemo(() => {
+    const todayTasks = workTasks.filter((t) => t.date === todayISO);
+    const tasksPendingToday = todayTasks.filter(
+      (t) => t.status === 'assigned' || t.status === 'in_progress'
+    ).length;
+    const tasksCompletedToday = todayTasks.filter(
+      (t) => t.status === 'completed' || t.status === 'verified'
+    ).length;
+    const pendingExpenses = expenses.filter(
+      (e) => e.status === 'submitted' || e.status === 'under_review'
+    ).length;
+    const pendingLeaves = leaves.filter((l) => l.status === 'pending').length;
+    const pinnedAnnouncement = announcements.find(
+      (a) =>
+        a.active &&
+        a.pinned &&
+        (role !== 'EMPLOYEE' || a.audience === 'all') &&
+        (!a.expiresOn || a.expiresOn >= todayISO)
+    );
+    return {
+      tasksPendingToday,
+      tasksCompletedToday,
+      pendingExpenses,
+      pendingLeaves,
+      pinnedAnnouncement,
+    };
+  }, [workTasks, expenses, leaves, announcements, todayISO, role]);
 
   // Urgent Driving License Expiry Alert Banner (only shown when >= 1 license is expired or expiring within 30 days)
   const urgentDlAlertStats = useMemo(() => {
@@ -671,6 +710,103 @@ export const DashboardView: React.FC = () => {
           </button>
         ))}
       </div>
+
+      {/* 2.1 Compact Operational Summary Strip (Section 3: Tasks, Expenses, Leaves) */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <button
+          type="button"
+          onClick={() => navigateTo('daily_work')}
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2 text-left shadow-2xs hover:border-blue-300 transition-colors"
+        >
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 truncate">
+              Tasks Pending Today
+            </div>
+            <div className="font-display font-extrabold text-base text-[#0F1F3D] dark:text-white tabular-nums mt-0.5">
+              {operationalSummary.tasksPendingToday}
+            </div>
+          </div>
+          <span className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/50 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
+            <Briefcase className="w-4 h-4" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigateTo('daily_work')}
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2 text-left shadow-2xs hover:border-emerald-300 transition-colors"
+        >
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 truncate">
+              Tasks Done Today
+            </div>
+            <div className="font-display font-extrabold text-base text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
+              {operationalSummary.tasksCompletedToday}
+            </div>
+          </div>
+          <span className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <CheckCircle2 className="w-4 h-4" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigateTo('expenses')}
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2 text-left shadow-2xs hover:border-rose-300 transition-colors"
+        >
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 truncate">
+              Pending Expenses
+            </div>
+            <div className="font-display font-extrabold text-base text-rose-700 dark:text-rose-400 tabular-nums mt-0.5">
+              {operationalSummary.pendingExpenses}
+            </div>
+          </div>
+          <span className="w-8 h-8 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+            <Receipt className="w-4 h-4" />
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigateTo('leaves')}
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E3ECF8] dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-2 text-left shadow-2xs hover:border-amber-300 transition-colors"
+        >
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 truncate">
+              Pending Leaves
+            </div>
+            <div className="font-display font-extrabold text-base text-amber-700 dark:text-amber-400 tabular-nums mt-0.5">
+              {operationalSummary.pendingLeaves}
+            </div>
+          </div>
+          <span className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+            <CalendarOff className="w-4 h-4" />
+          </span>
+        </button>
+      </div>
+
+      {/* Pinned Announcement Highlight (only shown when a pinned active notice exists) */}
+      {operationalSummary.pinnedAnnouncement && (
+        <button
+          type="button"
+          onClick={() => navigateTo('announcements')}
+          className="w-full rounded-2xl bg-gradient-to-r from-[#EEF6FF] to-[#F5F3FF] dark:from-blue-950/40 dark:to-indigo-950/40 border border-blue-200/80 dark:border-blue-800/70 px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-left"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Megaphone className="w-4 h-4 text-[#0062E6] dark:text-blue-400 shrink-0" />
+            <div className="min-w-0 text-xs truncate">
+              <span className="font-extrabold text-[#0F1F3D] dark:text-white">
+                {operationalSummary.pinnedAnnouncement.title}:{' '}
+              </span>
+              <span className="text-slate-600 dark:text-slate-300">
+                {operationalSummary.pinnedAnnouncement.message}
+              </span>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 text-blue-600 shrink-0" />
+        </button>
+      )}
 
       {/* 2A. Urgent Driving License Expiry Alert Strip (hidden when all DLs are valid) */}
       {role !== 'EMPLOYEE' && urgentDlAlertStats.total > 0 && (

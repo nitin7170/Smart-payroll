@@ -18,6 +18,7 @@ import {
   type ClearAttendanceSalaryResult,
   type ClearSelectedPayrollOptions,
   deleteLocalAndQueue,
+  exportWorkspaceBackupJson,
   flushSyncQueue,
   pullCloudToLocal,
   purgeSeededDemoRecords,
@@ -26,6 +27,7 @@ import {
   type RecoverableEntry,
   resolveSyncConflict,
   restoreRecoveredAuditEntries,
+  restoreWorkspaceBackupJson,
   saveLocalAndQueue,
   scanRecoverableAuditEntries,
 } from '../services/syncEngine';
@@ -47,14 +49,20 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import type {
   AdminInvite,
   AdminUser,
+  Announcement,
   AppTab,
   AttendanceCorrection,
   AttendanceRecord,
   AuditLog,
+  BusinessDocument,
   BusinessSettings,
+  DailyWorkTask,
   Employee,
+  ExpenseClaim,
   LeaveRequest,
+  OvertimeEntry,
   PayrollRecord,
+  SafetyRecord,
   SalaryAdvance,
   SalaryPayment,
   SyncConflict,
@@ -181,6 +189,12 @@ interface AppContextValue {
   payrolls: PayrollRecord[];
   salaryPayments: SalaryPayment[];
   advances: SalaryAdvance[];
+  workTasks: DailyWorkTask[];
+  overtimeEntries: OvertimeEntry[];
+  expenses: ExpenseClaim[];
+  safetyRecords: SafetyRecord[];
+  businessDocuments: BusinessDocument[];
+  announcements: Announcement[];
   admins: AdminUser[];
   adminInvites: AdminInvite[];
   auditLogs: AuditLog[];
@@ -219,6 +233,20 @@ interface AppContextValue {
   }) => Promise<ReversePaymentOutcome>;
   saveAdvance: (advance: SalaryAdvance, isNew?: boolean) => Promise<void>;
   deleteAdvance: (advanceId: string) => Promise<void>;
+  saveWorkTask: (task: DailyWorkTask, isNew?: boolean) => Promise<void>;
+  deleteWorkTask: (taskId: string) => Promise<void>;
+  saveOvertimeEntry: (entry: OvertimeEntry, isNew?: boolean) => Promise<void>;
+  deleteOvertimeEntry: (entryId: string) => Promise<void>;
+  saveExpense: (expense: ExpenseClaim, isNew?: boolean) => Promise<void>;
+  deleteExpense: (expenseId: string) => Promise<void>;
+  saveSafetyRecord: (record: SafetyRecord, isNew?: boolean) => Promise<void>;
+  deleteSafetyRecord: (recordId: string) => Promise<void>;
+  saveBusinessDocument: (docItem: BusinessDocument, isNew?: boolean) => Promise<void>;
+  deleteBusinessDocument: (docId: string) => Promise<void>;
+  saveAnnouncement: (item: Announcement, isNew?: boolean) => Promise<void>;
+  deleteAnnouncement: (itemId: string) => Promise<void>;
+  exportBackupJson: () => Promise<string>;
+  importBackupJson: (jsonText: string) => Promise<void>;
   saveAdminInvite: (invite: AdminInvite) => Promise<void>;
   deleteAdminInvite: (inviteId: string) => Promise<void>;
   updateAdminUser: (admin: AdminUser) => Promise<void>;
@@ -288,6 +316,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [payrolls, setPayrolls] = useState<PayrollRecord[]>([]);
   const [salaryPayments, setSalaryPayments] = useState<SalaryPayment[]>([]);
   const [advances, setAdvances] = useState<SalaryAdvance[]>([]);
+  const [workTasks, setWorkTasks] = useState<DailyWorkTask[]>([]);
+  const [overtimeEntries, setOvertimeEntries] = useState<OvertimeEntry[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseClaim[]>([]);
+  const [safetyRecords, setSafetyRecords] = useState<SafetyRecord[]>([]);
+  const [businessDocuments, setBusinessDocuments] = useState<BusinessDocument[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [admins, setAdmins] = useState<AdminUser[]>([]);
   const [adminInvites, setAdminInvites] = useState<AdminInvite[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
@@ -342,6 +376,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pays,
       salPays,
       advs,
+      tasks,
+      otEntries,
+      exps,
+      safRecs,
+      bizDocs,
+      anns,
       adms,
       invs,
       logs,
@@ -356,6 +396,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localDb.payrolls.toArray(),
       localDb.salaryPayments.toArray(),
       localDb.advances.toArray(),
+      localDb.workTasks.toArray(),
+      localDb.overtimeEntries.toArray(),
+      localDb.expenses.toArray(),
+      localDb.safetyRecords.toArray(),
+      localDb.businessDocuments.toArray(),
+      localDb.announcements.toArray(),
       localDb.admins.toArray(),
       localDb.adminInvites.toArray(),
       localDb.auditLogs.toArray(),
@@ -390,6 +436,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
     setAdvances(advs.sort((a, b) => b.advanceDate.localeCompare(a.advanceDate)));
+    setWorkTasks(tasks.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.clientUpdatedAt || 0) - (a.clientUpdatedAt || 0)));
+    setOvertimeEntries(otEntries.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.clientUpdatedAt || 0) - (a.clientUpdatedAt || 0)));
+    setExpenses(exps.sort((a, b) => (b.expenseDate || '').localeCompare(a.expenseDate || '') || (b.clientUpdatedAt || 0) - (a.clientUpdatedAt || 0)));
+    setSafetyRecords(safRecs.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.clientUpdatedAt || 0) - (a.clientUpdatedAt || 0)));
+    setBusinessDocuments(bizDocs.sort((a, b) => (b.clientUpdatedAt || 0) - (a.clientUpdatedAt || 0)));
+    setAnnouncements(anns.sort((a, b) => Number(b.pinned) - Number(a.pinned) || (b.publishedDate || '').localeCompare(a.publishedDate || '')));
     setAdmins(adms);
     setAdminInvites(invs);
     setAuditLogs(logs.sort((a, b) => b.timestampIso.localeCompare(a.timestampIso)).slice(0, 200));
@@ -1486,6 +1538,250 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [can, isOnline, logAction, notify, refreshDraftPayrollsForEmployees, refreshFromLocal]
   );
 
+  const saveWorkTask = useCallback(
+    async (task: DailyWorkTask, isNew = false) => {
+      const prev = await localDb.workTasks.get(task.id);
+      const next: DailyWorkTask = {
+        ...task,
+        adminEmails: getAdminEmailsList(),
+        clientUpdatedAt: Date.now(),
+      };
+      await saveLocalAndQueue('workTasks', next.id, next as unknown as Record<string, unknown>, prev?.clientUpdatedAt || 0);
+      await logAction(
+        isNew ? 'CREATE_WORK_TASK' : 'UPDATE_WORK_TASK',
+        'workTasks',
+        next.id,
+        `${isNew ? 'Assigned' : 'Updated'} task ${next.taskCode} (${next.title}) — ${next.status.toUpperCase()}`
+      );
+      await refreshFromLocal();
+      notify(isNew ? 'Daily work task assigned.' : 'Work task updated.');
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [getAdminEmailsList, isOnline, logAction, notify, refreshFromLocal]
+  );
+
+  const deleteWorkTask = useCallback(
+    async (taskId: string) => {
+      if (!can('delete_records')) {
+        notify('Only Super Admins can delete work tasks.', 'error');
+        return;
+      }
+      await deleteLocalAndQueue('workTasks', taskId);
+      await logAction('DELETE_WORK_TASK', 'workTasks', taskId, `Deleted work task ${taskId}`);
+      await refreshFromLocal();
+      notify('Work task deleted.', 'info');
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [can, isOnline, logAction, notify, refreshFromLocal]
+  );
+
+  const saveOvertimeEntry = useCallback(
+    async (entry: OvertimeEntry, isNew = false) => {
+      const prev = await localDb.overtimeEntries.get(entry.id);
+      const next: OvertimeEntry = {
+        ...entry,
+        adminEmails: getAdminEmailsList(),
+        clientUpdatedAt: Date.now(),
+      };
+      await saveLocalAndQueue('overtimeEntries', next.id, next as unknown as Record<string, unknown>, prev?.clientUpdatedAt || 0);
+      await logAction(
+        isNew ? 'CREATE_OVERTIME' : 'UPDATE_OVERTIME',
+        'overtimeEntries',
+        next.id,
+        `${isNew ? 'Recorded' : 'Updated'} ${next.additionalHours}h ${next.dutyType} for ${next.employeeName} (${next.status.toUpperCase()})`
+      );
+      await refreshFromLocal();
+      notify(isNew ? 'Overtime / extra duty recorded.' : 'Overtime entry updated.');
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [getAdminEmailsList, isOnline, logAction, notify, refreshFromLocal]
+  );
+
+  const deleteOvertimeEntry = useCallback(
+    async (entryId: string) => {
+      if (!can('delete_records')) {
+        notify('Only Super Admins can delete overtime entries.', 'error');
+        return;
+      }
+      await deleteLocalAndQueue('overtimeEntries', entryId);
+      await logAction('DELETE_OVERTIME', 'overtimeEntries', entryId, `Deleted overtime entry ${entryId}`);
+      await refreshFromLocal();
+      notify('Overtime entry deleted.', 'info');
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [can, isOnline, logAction, notify, refreshFromLocal]
+  );
+
+  const saveExpense = useCallback(
+    async (expense: ExpenseClaim, isNew = false) => {
+      const prev = await localDb.expenses.get(expense.id);
+      const next: ExpenseClaim = {
+        ...expense,
+        adminEmails: getAdminEmailsList(),
+        clientUpdatedAt: Date.now(),
+      };
+      await saveLocalAndQueue('expenses', next.id, next as unknown as Record<string, unknown>, prev?.clientUpdatedAt || 0);
+      await logAction(
+        isNew ? 'CREATE_EXPENSE' : 'UPDATE_EXPENSE',
+        'expenses',
+        next.id,
+        `${isNew ? 'Submitted' : 'Updated'} ${next.category} expense of INR ${next.amount} (${next.employeeName || 'Business'}) — ${next.status.toUpperCase()}`
+      );
+      await refreshFromLocal();
+      notify(isNew ? 'Expense claim saved.' : 'Expense status updated.');
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [getAdminEmailsList, isOnline, logAction, notify, refreshFromLocal]
+  );
+
+  const deleteExpense = useCallback(
+    async (expenseId: string) => {
+      if (!can('delete_records')) {
+        notify('Only Super Admins can delete expense entries.', 'error');
+        return;
+      }
+      await deleteLocalAndQueue('expenses', expenseId);
+      await logAction('DELETE_EXPENSE', 'expenses', expenseId, `Deleted expense ${expenseId}`);
+      await refreshFromLocal();
+      notify('Expense entry deleted.', 'info');
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [can, isOnline, logAction, notify, refreshFromLocal]
+  );
+
+  const saveSafetyRecord = useCallback(
+    async (record: SafetyRecord, isNew = false) => {
+      const prev = await localDb.safetyRecords.get(record.id);
+      const next: SafetyRecord = {
+        ...record,
+        adminEmails: getAdminEmailsList(),
+        clientUpdatedAt: Date.now(),
+      };
+      await saveLocalAndQueue('safetyRecords', next.id, next as unknown as Record<string, unknown>, prev?.clientUpdatedAt || 0);
+      await logAction(
+        isNew ? 'CREATE_SAFETY_RECORD' : 'UPDATE_SAFETY_RECORD',
+        'safetyRecords',
+        next.id,
+        `${isNew ? 'Logged' : 'Updated'} ${next.recordType} record "${next.title}" for ${next.employeeName || 'Team'}`
+      );
+      await refreshFromLocal();
+      notify(isNew ? 'Safety record saved.' : 'Safety record updated.');
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [getAdminEmailsList, isOnline, logAction, notify, refreshFromLocal]
+  );
+
+  const deleteSafetyRecord = useCallback(
+    async (recordId: string) => {
+      if (!can('delete_records')) {
+        notify('Only Super Admins can delete safety records.', 'error');
+        return;
+      }
+      await deleteLocalAndQueue('safetyRecords', recordId);
+      await logAction('DELETE_SAFETY_RECORD', 'safetyRecords', recordId, `Deleted safety record ${recordId}`);
+      await refreshFromLocal();
+      notify('Safety record deleted.', 'info');
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [can, isOnline, logAction, notify, refreshFromLocal]
+  );
+
+  const saveBusinessDocument = useCallback(
+    async (docItem: BusinessDocument, isNew = false) => {
+      const prev = await localDb.businessDocuments.get(docItem.id);
+      const next: BusinessDocument = {
+        ...docItem,
+        adminEmails: getAdminEmailsList(),
+        clientUpdatedAt: Date.now(),
+      };
+      await saveLocalAndQueue('businessDocuments', next.id, next as unknown as Record<string, unknown>, prev?.clientUpdatedAt || 0);
+      await logAction(
+        isNew ? 'CREATE_DOCUMENT' : 'UPDATE_DOCUMENT',
+        'businessDocuments',
+        next.id,
+        `${isNew ? 'Uploaded' : 'Updated'} ${next.category} document "${next.title}"`
+      );
+      await refreshFromLocal();
+      notify(isNew ? 'Document saved to records hub.' : 'Document updated.');
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [getAdminEmailsList, isOnline, logAction, notify, refreshFromLocal]
+  );
+
+  const deleteBusinessDocument = useCallback(
+    async (docId: string) => {
+      if (!can('delete_records')) {
+        notify('Only Super Admins can delete documents.', 'error');
+        return;
+      }
+      await deleteLocalAndQueue('businessDocuments', docId);
+      await logAction('DELETE_DOCUMENT', 'businessDocuments', docId, `Deleted document ${docId}`);
+      await refreshFromLocal();
+      notify('Document removed.', 'info');
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [can, isOnline, logAction, notify, refreshFromLocal]
+  );
+
+  const saveAnnouncement = useCallback(
+    async (item: Announcement, isNew = false) => {
+      const prev = await localDb.announcements.get(item.id);
+      const next: Announcement = {
+        ...item,
+        adminEmails: getAdminEmailsList(),
+        clientUpdatedAt: Date.now(),
+      };
+      await saveLocalAndQueue('announcements', next.id, next as unknown as Record<string, unknown>, prev?.clientUpdatedAt || 0);
+      await logAction(
+        isNew ? 'CREATE_ANNOUNCEMENT' : 'UPDATE_ANNOUNCEMENT',
+        'announcements',
+        next.id,
+        `${isNew ? 'Published' : 'Updated'} announcement "${next.title}"`
+      );
+      await refreshFromLocal();
+      notify(isNew ? 'Announcement published.' : 'Announcement updated.');
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [getAdminEmailsList, isOnline, logAction, notify, refreshFromLocal]
+  );
+
+  const deleteAnnouncement = useCallback(
+    async (itemId: string) => {
+      if (!can('delete_records')) {
+        notify('Only Super Admins can delete announcements.', 'error');
+        return;
+      }
+      await deleteLocalAndQueue('announcements', itemId);
+      await logAction('DELETE_ANNOUNCEMENT', 'announcements', itemId, `Deleted announcement ${itemId}`);
+      await refreshFromLocal();
+      notify('Announcement deleted.', 'info');
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [can, isOnline, logAction, notify, refreshFromLocal]
+  );
+
+  const exportBackupJson = useCallback(async (): Promise<string> => {
+    const json = await exportWorkspaceBackupJson(settings.businessName || 'Jain Gases Agency');
+    await logAction('EXPORT_BACKUP', 'settings', 'business_config', 'Exported complete workspace JSON backup');
+    return json;
+  }, [logAction, settings.businessName]);
+
+  const importBackupJson = useCallback(
+    async (jsonText: string) => {
+      const res = await restoreWorkspaceBackupJson(jsonText);
+      await logAction(
+        'RESTORE_BACKUP',
+        'settings',
+        'business_config',
+        `Restored ${res.restoredCount} records across ${res.collectionsRestored} collections from JSON backup`
+      );
+      await refreshFromLocal();
+      notify(`Restored ${res.restoredCount} records from backup. Syncing to cloud...`);
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+    },
+    [isOnline, logAction, notify, refreshFromLocal]
+  );
+
   const saveAdminInvite = useCallback(
     async (invite: AdminInvite) => {
       const prev = await localDb.adminInvites.get(invite.id);
@@ -1710,6 +2006,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       payrolls,
       salaryPayments,
       advances,
+      workTasks,
+      overtimeEntries,
+      expenses,
+      safetyRecords,
+      businessDocuments,
+      announcements,
       admins,
       adminInvites,
       auditLogs,
@@ -1737,6 +2039,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       reverseSalaryPayment,
       saveAdvance,
       deleteAdvance,
+      saveWorkTask,
+      deleteWorkTask,
+      saveOvertimeEntry,
+      deleteOvertimeEntry,
+      saveExpense,
+      deleteExpense,
+      saveSafetyRecord,
+      deleteSafetyRecord,
+      saveBusinessDocument,
+      deleteBusinessDocument,
+      saveAnnouncement,
+      deleteAnnouncement,
+      exportBackupJson,
+      importBackupJson,
       saveAdminInvite,
       deleteAdminInvite,
       updateAdminUser,
@@ -1771,6 +2087,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       payrolls,
       salaryPayments,
       advances,
+      workTasks,
+      overtimeEntries,
+      expenses,
+      safetyRecords,
+      businessDocuments,
+      announcements,
       admins,
       adminInvites,
       auditLogs,
@@ -1798,6 +2120,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       reverseSalaryPayment,
       saveAdvance,
       deleteAdvance,
+      saveWorkTask,
+      deleteWorkTask,
+      saveOvertimeEntry,
+      deleteOvertimeEntry,
+      saveExpense,
+      deleteExpense,
+      saveSafetyRecord,
+      deleteSafetyRecord,
+      saveBusinessDocument,
+      deleteBusinessDocument,
+      saveAnnouncement,
+      deleteAnnouncement,
+      exportBackupJson,
+      importBackupJson,
       saveAdminInvite,
       deleteAdminInvite,
       updateAdminUser,

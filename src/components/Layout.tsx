@@ -1,23 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Banknote,
   BarChart3,
   Bell,
+  Briefcase,
   CalendarCheck,
+  CalendarOff,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Cloud,
   CloudOff,
-  FileBarChart2,
+  FolderArchive,
   HandCoins,
   Home,
+  LayoutGrid,
   LogOut,
+  Megaphone,
   Menu,
   Moon,
+  Receipt,
   RefreshCw,
   Search,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Sun,
   Users,
@@ -51,10 +57,15 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     settings,
     employees,
     corrections,
+    leaves,
+    expenses,
+    overtimeEntries,
+    workTasks,
     payrolls,
     isOnline,
     isSyncing,
     pendingSyncCount,
+    lastSyncedAt,
     conflicts,
     recoverableEntries,
     syncNow,
@@ -108,7 +119,15 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     { id: 'attendance', label: 'Attendance', shortLabel: 'Attendance', icon: CalendarCheck, tint: 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400', visible: true },
     { id: 'employees', label: 'Employees', shortLabel: 'Employees', icon: Users, tint: 'bg-pink-100 text-pink-600 dark:bg-pink-950/60 dark:text-pink-400', visible: true },
     { id: 'payroll', label: 'Payroll', shortLabel: 'Payroll', icon: Wallet, tint: 'bg-amber-100 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400', visible: true },
-    { id: 'advances', label: 'Pay Advance', shortLabel: 'Advances', icon: HandCoins, tint: 'bg-orange-100 text-orange-600 dark:bg-orange-950/60 dark:text-orange-400', visible: role === 'SUPER_ADMIN' || role === 'ACCOUNTS_ADMIN' || role === 'EMPLOYEE' },
+    { id: 'more', label: 'More', shortLabel: 'More', icon: LayoutGrid, tint: 'bg-indigo-100 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400', visible: true },
+    { id: 'leaves', label: 'Leave Management', shortLabel: 'Leaves', icon: CalendarOff, tint: 'bg-teal-100 text-teal-600 dark:bg-teal-950/60 dark:text-teal-400', visible: true },
+    { id: 'daily_work', label: 'Daily Work Register', shortLabel: 'Work', icon: Briefcase, tint: 'bg-sky-100 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400', visible: true },
+    { id: 'overtime', label: 'Overtime & Extra Duty', shortLabel: 'Overtime', icon: Clock, tint: 'bg-violet-100 text-violet-600 dark:bg-violet-950/60 dark:text-violet-400', visible: true },
+    { id: 'expenses', label: 'Expenses', shortLabel: 'Expenses', icon: Receipt, tint: 'bg-rose-100 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400', visible: true },
+    { id: 'advances', label: 'Salary Advances', shortLabel: 'Advances', icon: HandCoins, tint: 'bg-orange-100 text-orange-600 dark:bg-orange-950/60 dark:text-orange-400', visible: role === 'SUPER_ADMIN' || role === 'ACCOUNTS_ADMIN' || role === 'EMPLOYEE' },
+    { id: 'safety', label: 'Safety & Training', shortLabel: 'Safety', icon: ShieldAlert, tint: 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-400', visible: true },
+    { id: 'documents', label: 'Documents & Records', shortLabel: 'Documents', icon: FolderArchive, tint: 'bg-cyan-100 text-cyan-600 dark:bg-cyan-950/60 dark:text-cyan-400', visible: true },
+    { id: 'announcements', label: 'Announcements', shortLabel: 'Notices', icon: Megaphone, tint: 'bg-fuchsia-100 text-fuchsia-600 dark:bg-fuchsia-950/60 dark:text-fuchsia-400', visible: true },
     { id: 'reports', label: 'Reports', shortLabel: 'Reports', icon: BarChart3, tint: 'bg-purple-100 text-purple-600 dark:bg-purple-950/60 dark:text-purple-400', visible: role !== 'EMPLOYEE' },
     { id: 'admins', label: 'Administrators', shortLabel: 'Admins', icon: ShieldCheck, tint: 'bg-indigo-100 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400', visible: role === 'SUPER_ADMIN' },
     { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings, tint: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300', visible: role === 'SUPER_ADMIN' || role === 'HR_ADMIN' },
@@ -116,11 +135,27 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
   const navItems = allNavItems.filter((i) => i.visible);
 
-  // Exact 5 Bottom Navigation Tabs matching the screenshot: Home, Attendance, Employees, Payroll, Reports
-  const bottomNavTabs: AppTab[] =
-    role === 'EMPLOYEE'
-      ? ['dashboard', 'attendance', 'employees', 'payroll', 'advances']
-      : ['dashboard', 'attendance', 'employees', 'payroll', 'reports'];
+  // Section 1 Bottom Navigation: Home, Attendance, Employees, Payroll, More
+  const bottomNavTabs: AppTab[] = ['dashboard', 'attendance', 'employees', 'payroll', 'more'];
+  const moreGroupTabs: AppTab[] = [
+    'more',
+    'leaves',
+    'advances',
+    'daily_work',
+    'overtime',
+    'expenses',
+    'safety',
+    'documents',
+    'announcements',
+    'reports',
+    'admins',
+    'settings',
+  ];
+
+  const lastSyncLabel = useMemo(() => {
+    if (!lastSyncedAt) return '';
+    return new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }, [lastSyncedAt]);
 
   const roleLabel =
     role === 'SUPER_ADMIN'
@@ -154,7 +189,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       return !isPaid && (cycle.isEndingSoon || cycle.isEnded);
     });
 
-    if (dueCycles.length > 0) {
+    if (dueCycles.length > 0 && role !== 'EMPLOYEE') {
       items.push({
         id: 'due_payroll',
         title: `${dueCycles.length} salary cycle(s) due soon`,
@@ -164,8 +199,54 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       });
     }
 
+    const pendingLeaves = leaves.filter((l) => l.status === 'pending').length;
+    if (pendingLeaves > 0 && role !== 'EMPLOYEE') {
+      items.push({
+        id: 'pending_leaves',
+        title: `${pendingLeaves} leave request(s) pending`,
+        subtitle: 'Open Leave Management to approve or reject',
+        tab: 'leaves',
+        tone: 'amber',
+      });
+    }
+
+    const pendingExpenses = expenses.filter((e) => e.status === 'submitted' || e.status === 'under_review').length;
+    if (pendingExpenses > 0 && role !== 'EMPLOYEE') {
+      items.push({
+        id: 'pending_expenses',
+        title: `${pendingExpenses} expense claim(s) awaiting review`,
+        subtitle: 'Open Expense Management to approve claims',
+        tab: 'expenses',
+        tone: 'pink',
+      });
+    }
+
+    const pendingOt = overtimeEntries.filter((o) => o.status === 'pending').length;
+    if (pendingOt > 0 && role !== 'EMPLOYEE') {
+      items.push({
+        id: 'pending_ot',
+        title: `${pendingOt} overtime / extra duty request(s)`,
+        subtitle: 'Review extra duty entries before payroll',
+        tab: 'overtime',
+        tone: 'blue',
+      });
+    }
+
+    const pendingTasksToday = workTasks.filter(
+      (t) => t.date === todayISO && (t.status === 'assigned' || t.status === 'in_progress')
+    ).length;
+    if (pendingTasksToday > 0) {
+      items.push({
+        id: 'pending_tasks_today',
+        title: `${pendingTasksToday} daily work task(s) in progress today`,
+        subtitle: 'Open Daily Work Register to update status',
+        tab: 'daily_work',
+        tone: 'blue',
+      });
+    }
+
     const pendingCorr = corrections.filter((c) => c.status === 'pending').length;
-    if (pendingCorr > 0) {
+    if (pendingCorr > 0 && role !== 'EMPLOYEE') {
       items.push({
         id: 'pending_corr',
         title: `${pendingCorr} attendance correction(s)`,
@@ -186,7 +267,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     }
 
     return items;
-  }, [employees, settings, todayISO, payrolls, corrections, conflicts.length, role]);
+  }, [employees, settings, todayISO, payrolls, leaves, expenses, overtimeEntries, workTasks, corrections, conflicts.length, role]);
 
   // Real live search results
   const searchResults = useMemo(() => {
@@ -206,7 +287,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     };
   }, [searchQuery, employees, navItems]);
 
-  const businessTitle = settings.businessName?.trim() || 'Jain Attendance & Payroll';
+  const businessTitle = settings.businessName?.trim() || 'Jain Gases Agency';
 
   return (
     <div className="min-h-screen bg-[#F4F7FC] dark:bg-[#0B1220] text-slate-900 dark:text-slate-100 flex flex-col transition-colors duration-200">
@@ -247,8 +328,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   {businessTitle}
                 </div>
                 <div className="text-[10px] sm:text-[11px] font-bold leading-tight truncate">
-                  <span className="text-[#FFD633]">Attendance</span>
-                  <span className="text-blue-100"> &amp; Payroll</span>
+                  <span className="text-[#FFD633]">Employee</span>
+                  <span className="text-blue-100"> &amp; Business Management</span>
                 </div>
               </div>
             </button>
@@ -419,6 +500,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                         ? 'Syncing...'
                         : pendingSyncCount > 0
                         ? `Sync Now (${pendingSyncCount})`
+                        : lastSyncLabel
+                        ? `Synced · ${lastSyncLabel}`
                         : 'Cloud Synced'}
                     </span>
                     <span className="text-[10px] opacity-75">Tap</span>
@@ -506,6 +589,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 ? 'Syncing...'
                 : pendingSyncCount > 0
                 ? `Sync (${pendingSyncCount})`
+                : lastSyncLabel
+                ? `Synced ${lastSyncLabel}`
                 : 'Synced'}
             </span>
           </button>
@@ -654,7 +739,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             const item = navItems.find((n) => n.id === tabId);
             if (!item) return null;
             const Icon = item.icon;
-            const isActive = activeTab === item.id;
+            const isActive =
+              item.id === 'more'
+                ? moreGroupTabs.includes(activeTab)
+                : activeTab === item.id;
             return (
               <button
                 key={item.id}

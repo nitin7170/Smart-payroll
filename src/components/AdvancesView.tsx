@@ -156,9 +156,11 @@ export const AdvancesView: React.FC = () => {
   const [empId, setEmpId] = useState(activeEmployees[0]?.id || '');
   const [advanceDate, setAdvanceDate] = useState(todayISO);
   const [amount, setAmount] = useState<number>(5000);
-  const [monthlyRecovery] = useState(0);
+  const [monthlyRecovery, setMonthlyRecovery] = useState<number>(1000);
   const [reasonOption, setReasonOption] = useState<AdvanceReasonOption>('Salary Advance');
   const [customReason, setCustomReason] = useState('');
+  const [repayMode, setRepayMode] = useState<'cash' | 'upi' | 'bank_transfer' | 'payroll_deduction' | 'other'>('cash');
+  const [repayRef, setRepayRef] = useState('');
 
   // Repayment, Edit & Receipt Modal state
   const [repayModal, setRepayModal] = useState<SalaryAdvance | null>(null);
@@ -263,7 +265,12 @@ export const AdvancesView: React.FC = () => {
 
   const handleRecordAdvance = async (e: React.FormEvent) => {
     e.preventDefault();
-    const emp = activeEmployees.find((item) => item.id === (empId || activeEmployees[0]?.id));
+    const myEmp = employees.find(
+      (item) => item.id === currentUserProfile?.employeeId || item.employeeUid === currentUserProfile?.uid
+    );
+    const emp = canManage
+      ? activeEmployees.find((item) => item.id === (empId || activeEmployees[0]?.id))
+      : myEmp;
     if (!emp || amount <= 0 || !resolvedReason) return;
 
     const adv: SalaryAdvance = {
@@ -278,7 +285,10 @@ export const AdvancesView: React.FC = () => {
       outstandingBalance: Math.round(amount * 100) / 100,
       reason: resolvedReason.slice(0, 300),
       status: 'active',
-      recordedBy: currentUserProfile?.displayName || 'Admin',
+      approvalStatus: canManage ? 'approved' : 'pending',
+      approvedBy: canManage ? currentUserProfile?.displayName || 'Admin' : '',
+      repaymentHistory: [],
+      recordedBy: currentUserProfile?.displayName || (canManage ? 'Admin' : emp.fullName),
       adminEmails: getAdminEmailsList(),
       clientUpdatedAt: Date.now(),
     };
@@ -287,7 +297,23 @@ export const AdvancesView: React.FC = () => {
     setModalOpen(false);
     setReasonOption('Salary Advance');
     setCustomReason('');
-    setReceiptModalAdvance(adv);
+    if (canManage) {
+      setReceiptModalAdvance(adv);
+    }
+  };
+
+  const handleApprovalAction = async (adv: SalaryAdvance, decision: 'approved' | 'rejected') => {
+    await saveAdvance(
+      {
+        ...adv,
+        approvalStatus: decision,
+        approvedBy: currentUserProfile?.displayName || 'Admin',
+        status: decision === 'rejected' ? 'settled' : 'active',
+        outstandingBalance: decision === 'rejected' ? 0 : adv.outstandingBalance,
+        clientUpdatedAt: Date.now(),
+      },
+      false
+    );
   };
 
   const handleDownloadAdvancePDF = (adv: SalaryAdvance) => {
@@ -449,6 +475,14 @@ export const AdvancesView: React.FC = () => {
       0,
       Math.round((repayModal.outstandingBalance - applied) * 100) / 100
     );
+    const newEntry = {
+      id: `rep_${Date.now()}`,
+      date: todayISO,
+      amount: applied,
+      mode: repayMode,
+      reference: repayRef.trim() || 'Manual recovery',
+      recordedBy: currentUserProfile?.displayName || 'Admin',
+    };
 
     await saveAdvance(
       {
@@ -456,11 +490,13 @@ export const AdvancesView: React.FC = () => {
         recoveredAmount,
         outstandingBalance,
         status: outstandingBalance <= 0 ? 'settled' : 'active',
+        repaymentHistory: [...(repayModal.repaymentHistory || []), newEntry],
         clientUpdatedAt: Date.now(),
       },
       false
     );
     setRepayModal(null);
+    setRepayRef('');
   };
 
   const handleSaveEditAdvance = async (e: React.FormEvent) => {
@@ -657,7 +693,7 @@ export const AdvancesView: React.FC = () => {
             </div>
           </div>
 
-          {canManage && (
+          {(canManage || settings.employeePermissions?.canRequestAdvance !== false) && (
             <button
               type="button"
               onClick={() => {
@@ -668,7 +704,7 @@ export const AdvancesView: React.FC = () => {
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] rounded-full bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white text-xs font-bold shadow-[0_5px_14px_rgba(0,98,230,0.28)] hover:opacity-95 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4 stroke-[2.5]" />
-              <span>New Advance</span>
+              <span>{canManage ? 'New Advance' : 'Request Advance'}</span>
             </button>
           )}
         </div>
@@ -996,6 +1032,56 @@ export const AdvancesView: React.FC = () => {
                           </div>
                         )}
                       </div>
+
+                      {/* Approval Controls for Employee-Requested Advances */}
+                      {canManage && adv.approvalStatus === 'pending' && (
+                        <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                            Pending Approval — Employee Advance Request
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleApprovalAction(adv, 'approved')}
+                              className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold"
+                            >
+                              Approve Advance
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleApprovalAction(adv, 'rejected')}
+                              className="px-3 py-1.5 rounded-xl bg-rose-100 text-rose-700 text-xs font-bold"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Itemized Repayment History */}
+                      {adv.repaymentHistory && adv.repaymentHistory.length > 0 && (
+                        <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700 space-y-1.5">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            Repayment History ({adv.repaymentHistory.length})
+                          </div>
+                          <div className="space-y-1">
+                            {adv.repaymentHistory.map((rep) => (
+                              <div
+                                key={rep.id}
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700 text-[11px]"
+                              >
+                                <span className="text-slate-600 dark:text-slate-300">
+                                  {formatReadableDate(rep.date)} · {rep.mode.replace('_', ' ').toUpperCase()}
+                                  {rep.reference ? ` (${rep.reference})` : ''}
+                                </span>
+                                <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                                  -{formatINR(rep.amount)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1222,6 +1308,28 @@ export const AdvancesView: React.FC = () => {
                       );
                     })}
                   </div>
+                  {/* Monthly Recovery Schedule */}
+                  <div>
+                    <label className="flex items-center justify-between text-[11px] font-bold text-[#0F1F3D] dark:text-slate-200 mb-1">
+                      <span>Monthly Recovery Installment (₹ / month)</span>
+                      {amount > 0 && monthlyRecovery > 0 && (
+                        <span className="text-[10px] text-blue-600 dark:text-blue-400">
+                          ~{Math.ceil(amount / monthlyRecovery)} month(s)
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={amount || undefined}
+                      value={monthlyRecovery === 0 ? '' : monthlyRecovery}
+                      onChange={(e) =>
+                        setMonthlyRecovery(e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)))
+                      }
+                      placeholder="0 = manual / flexible recovery"
+                      className="w-full px-3 py-2 min-h-[40px] font-display font-bold text-xs tabular-nums border border-[#CFE0F7] dark:border-slate-700 rounded-xl bg-[#F8FBFF] dark:bg-slate-800 text-[#0F1F3D] dark:text-white"
+                    />
+                  </div>
                 </div>
 
                 {/* Remarks / Reason Dropdown + Conditional Specify Input */}
@@ -1332,6 +1440,36 @@ export const AdvancesView: React.FC = () => {
                   }
                   className="w-full px-3.5 py-2.5 font-display font-extrabold text-base tabular-nums border border-[#CFE0F7] dark:border-slate-700 rounded-xl bg-[#F8FBFF] dark:bg-slate-800 text-[#0F1F3D] dark:text-white"
                 />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#0F1F3D] dark:text-slate-200 mb-1">
+                    Recovery Mode
+                  </label>
+                  <select
+                    value={repayMode}
+                    onChange={(e) => setRepayMode(e.target.value as typeof repayMode)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-[#CFE0F7] dark:border-slate-700 bg-[#F8FBFF] dark:bg-slate-800 text-xs font-semibold"
+                  >
+                    <option value="cash">Cash</option>
+                    <option value="upi">UPI</option>
+                    <option value="bank_transfer">Bank Transfer</option>
+                    <option value="payroll_deduction">Payroll Deduction</option>
+                    <option value="other">Other</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#0F1F3D] dark:text-slate-200 mb-1">
+                    Reference / Note
+                  </label>
+                  <input
+                    type="text"
+                    value={repayRef}
+                    onChange={(e) => setRepayRef(e.target.value)}
+                    placeholder="Optional UTR / remark"
+                    className="w-full px-2.5 py-2 rounded-xl border border-[#CFE0F7] dark:border-slate-700 bg-[#F8FBFF] dark:bg-slate-800 text-xs"
+                  />
+                </div>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <button

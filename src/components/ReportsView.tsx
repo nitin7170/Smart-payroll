@@ -3,8 +3,10 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   BarChart3,
+  Briefcase,
   Calendar,
   CalendarCheck2,
+  CalendarOff,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -15,11 +17,14 @@ import {
   FileSpreadsheet,
   FileText,
   Filter,
+  HandCoins,
   Info,
   Network,
+  Receipt,
   RefreshCw,
   Search,
   Share2,
+  ShieldAlert,
   ShieldCheck,
   Timer,
   Umbrella,
@@ -29,6 +34,10 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import {
+  ExtendedBusinessReports,
+  type ExtendedReportType,
+} from './reports/ExtendedBusinessReports';
 import { useApp } from '../context/AppContext';
 import type { AttendanceRecord, AttendanceStatus, Employee, PayrollRecord } from '../types/models';
 import {
@@ -63,7 +72,8 @@ type ReportScreen =
   | 'salary_register'
   | 'salary_payments'
   | 'employee_salary_history'
-  | 'pf_esi_register';
+  | 'pf_esi_register'
+  | ExtendedReportType;
 
 type FilterRangeMode = 'daily' | 'monthly' | 'joining_cycle' | 'custom';
 type AttendanceBasisMode = 'calendar_month' | 'joining_cycle';
@@ -1513,6 +1523,56 @@ export const ReportsView: React.FC = () => {
         iconBg: 'bg-[#CEF2EE] dark:bg-teal-900/60 text-[#0F766E] dark:text-teal-300',
         onClick: () => setScreen('pf_esi_register'),
       },
+      {
+        id: 'leave_absenteeism',
+        title: 'Leave & Absenteeism',
+        subtitle: 'Leave balance, CL/SL/EL & absences',
+        icon: CalendarOff,
+        cardBg:
+          'bg-gradient-to-r from-[#FFF7E2] to-[#FFFDF5] dark:from-amber-950/45 dark:to-slate-900 border-[#FDE4B0] dark:border-amber-900/60',
+        iconBg: 'bg-[#FEEBC1] dark:bg-amber-900/60 text-[#B45309] dark:text-amber-300',
+        onClick: () => setScreen('leave_absenteeism'),
+      },
+      {
+        id: 'advances_recovery',
+        title: 'Advance & Recovery',
+        subtitle: 'Issued, recovered & pending balance',
+        icon: HandCoins,
+        cardBg:
+          'bg-gradient-to-r from-[#FFF2E8] to-[#FFF9F4] dark:from-orange-950/45 dark:to-slate-900 border-[#FEDCC0] dark:border-orange-900/60',
+        iconBg: 'bg-[#FDE2C8] dark:bg-orange-900/60 text-[#C2410C] dark:text-orange-300',
+        onClick: () => setScreen('advances_recovery'),
+      },
+      {
+        id: 'operations_tasks',
+        title: 'Operations & Tasks',
+        subtitle: 'Daily work register & extra duty',
+        icon: Briefcase,
+        cardBg:
+          'bg-gradient-to-r from-[#EAF4FF] to-[#F6FAFF] dark:from-sky-950/45 dark:to-slate-900 border-[#CFE4FF] dark:border-sky-900/60',
+        iconBg: 'bg-[#D7EAFF] dark:bg-sky-900/60 text-[#0369A1] dark:text-sky-300',
+        onClick: () => setScreen('operations_tasks'),
+      },
+      {
+        id: 'expense_report',
+        title: 'Expense & Claims',
+        subtitle: 'Employee claims & reimbursements',
+        icon: Receipt,
+        cardBg:
+          'bg-gradient-to-r from-[#FFF0F4] to-[#FFF8FA] dark:from-rose-950/45 dark:to-slate-900 border-[#FFD3E0] dark:border-rose-900/60',
+        iconBg: 'bg-[#FFDCE6] dark:bg-rose-900/60 text-[#BE123C] dark:text-rose-300',
+        onClick: () => setScreen('expense_report'),
+      },
+      {
+        id: 'safety_compliance',
+        title: 'Safety & Training',
+        subtitle: 'Trainings, PPE & incident reports',
+        icon: ShieldAlert,
+        cardBg:
+          'bg-gradient-to-r from-[#E6FAEE] to-[#F5FDF8] dark:from-emerald-950/45 dark:to-slate-900 border-[#C6F2D6] dark:border-emerald-900/60',
+        iconBg: 'bg-[#CEF5DC] dark:bg-emerald-900/60 text-[#15803D] dark:text-emerald-300',
+        onClick: () => setScreen('safety_compliance'),
+      },
     ];
 
     return (
@@ -2115,6 +2175,16 @@ export const ReportsView: React.FC = () => {
   // =========================================================================
   // SUB-SCREEN: PF & ESI STATUTORY REGISTER
   // =========================================================================
+  if (
+    screen === 'leave_absenteeism' ||
+    screen === 'advances_recovery' ||
+    screen === 'operations_tasks' ||
+    screen === 'expense_report' ||
+    screen === 'safety_compliance'
+  ) {
+    return <ExtendedBusinessReports reportType={screen} onBack={() => setScreen('home')} />;
+  }
+
   if (screen === 'pf_esi_register') {
     const statutoryRows = monthPayrolls.filter((p) => {
       const emp = empMap.get(p.employeeId);
