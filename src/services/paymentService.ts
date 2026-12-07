@@ -380,9 +380,12 @@ export function validateAndBuildSalaryPayment(
     clientUpdatedAt: nowMs,
   };
 
-  // Settle recovered salary advances in FIFO order once this payroll cycle becomes fully paid
+  // Settle recovered salary advances in FIFO order once disbursement begins (first partial or full payout).
+  // Subsequent installments on a partially_paid payroll will NOT re-settle advances.
   const shouldSettleAdvances =
-    becomesFullyPaid && payroll.advanceRecovery > 0 && payroll.status !== 'paid';
+    payroll.advanceRecovery > 0 &&
+    payroll.status !== 'paid' &&
+    payroll.status !== 'partially_paid';
 
   return {
     ok: true,

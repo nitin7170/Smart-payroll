@@ -156,7 +156,7 @@ export const AdvancesView: React.FC = () => {
   const [empId, setEmpId] = useState(activeEmployees[0]?.id || '');
   const [advanceDate, setAdvanceDate] = useState(todayISO);
   const [amount, setAmount] = useState<number>(5000);
-  const [monthlyRecovery, setMonthlyRecovery] = useState<number>(1000);
+  const [monthlyRecovery, setMonthlyRecovery] = useState<number>(0);
   const [reasonOption, setReasonOption] = useState<AdvanceReasonOption>('Salary Advance');
   const [customReason, setCustomReason] = useState('');
   const [repayMode, setRepayMode] = useState<'cash' | 'upi' | 'bank_transfer' | 'payroll_deduction' | 'other'>('cash');
@@ -295,6 +295,7 @@ export const AdvancesView: React.FC = () => {
 
     await saveAdvance(adv, true);
     setModalOpen(false);
+    setMonthlyRecovery(0);
     setReasonOption('Salary Advance');
     setCustomReason('');
     if (canManage) {
@@ -1308,13 +1309,17 @@ export const AdvancesView: React.FC = () => {
                       );
                     })}
                   </div>
-                  {/* Monthly Recovery Schedule */}
+                  {/* Optional Monthly Recovery Cap */}
                   <div>
                     <label className="flex items-center justify-between text-[11px] font-bold text-[#0F1F3D] dark:text-slate-200 mb-1">
-                      <span>Monthly Recovery Installment (₹ / month)</span>
-                      {amount > 0 && monthlyRecovery > 0 && (
-                        <span className="text-[10px] text-blue-600 dark:text-blue-400">
-                          ~{Math.ceil(amount / monthlyRecovery)} month(s)
+                      <span>Monthly Recovery Cap (Optional)</span>
+                      {amount > 0 && monthlyRecovery > 0 && monthlyRecovery < amount ? (
+                        <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                          Split across ~{Math.ceil(amount / monthlyRecovery)} months
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                          Full adjustment in same cycle
                         </span>
                       )}
                     </label>
@@ -1326,7 +1331,7 @@ export const AdvancesView: React.FC = () => {
                       onChange={(e) =>
                         setMonthlyRecovery(e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)))
                       }
-                      placeholder="0 = manual / flexible recovery"
+                      placeholder="Leave blank to deduct full advance in this month"
                       className="w-full px-3 py-2 min-h-[40px] font-display font-bold text-xs tabular-nums border border-[#CFE0F7] dark:border-slate-700 rounded-xl bg-[#F8FBFF] dark:bg-slate-800 text-[#0F1F3D] dark:text-white"
                     />
                   </div>

@@ -23,7 +23,10 @@ import type {
   AttendanceRecord,
   AttendanceStatus,
   AuditLog,
+  Employee,
+  EmployeeStatus,
   SalaryAdvance,
+  SalaryRevisionEntry,
   SyncCollectionName,
   SyncConflict,
   SyncQueueItem,
@@ -58,6 +61,193 @@ function stripFirestoreMeta(data: Record<string, unknown>): Record<string, unkno
     }
   }
   return out;
+}
+
+const VALID_EMPLOYEE_STATUSES = new Set<EmployeeStatus>([
+  'active',
+  'inactive',
+  'terminated',
+  'archived',
+]);
+const VALID_CYCLE_MODE_OVERRIDES = new Set(['', 'joining_date', 'fixed_day']);
+const VALID_RESIGNATION_STATUSES = new Set(['', 'serving_notice', 'left', 'withdrawn']);
+const VALID_SETTLEMENT_STATUSES = new Set(['', 'pending', 'settled']);
+const VALID_PAYOUT_MODES = new Set(['', 'upi', 'cash', 'bank_transfer']);
+const VALID_AADHAAR_METHODS = new Set(['', 'uidai_qr', 'uidai_xml']);
+
+function safeStr(val: unknown, maxLen: number, fallback = ''): string {
+  const raw = typeof val === 'string' ? val : val == null ? '' : String(val);
+  const sliced = raw.slice(0, maxLen);
+  return sliced.length > 0 ? sliced : fallback.slice(0, maxLen);
+}
+
+function safeNonEmptyStr(val: unknown, maxLen: number, fallback: string): string {
+  const raw = typeof val === 'string' ? val.trim() : val == null ? '' : String(val).trim();
+  return (raw || fallback).slice(0, maxLen);
+}
+
+function safeNum(val: unknown, fallback: number, min = 0, max = Number.MAX_SAFE_INTEGER): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function sanitizeEmployeeRecord(
+  raw: Partial<Employee> & Record<string, unknown>,
+  docIdOverride?: string,
+  fallbackAdminEmails: string[] = []
+): Employee {
+  const todayISO = new Date().toISOString().slice(0, 10);
+  const cleanId = safeNonEmptyStr(docIdOverride || raw.id, 64, 'EMP-001').replace(
+    /[^a-zA-Z0-9_-]/g,
+    '_'
+  );
+  const employeeCode = safeNonEmptyStr(raw.employeeCode, 32, cleanId);
+  const statusRaw = String(raw.status || 'active') as EmployeeStatus;
+  const status: EmployeeStatus = VALID_EMPLOYEE_STATUSES.has(statusRaw) ? statusRaw : 'active';
+
+  const rawAdminEmails = Array.isArray(raw.adminEmails)
+    ? raw.adminEmails.filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
+    : [];
+  const adminEmails = Array.from(
+    new Set([BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ...fallbackAdminEmails, ...rawAdminEmails])
+  )
+    .filter((e) => typeof e === 'string' && e.trim().length > 0)
+    .slice(0, 10);
+
+  const sanitized: Employee = {
+    id: cleanId,
+    employeeCode,
+    fullName: safeNonEmptyStr(raw.fullName, 120, employeeCode),
+    email: safeStr(raw.email, 150).trim().toLowerCase(),
+    employeeUid: safeStr(raw.employeeUid, 128).trim(),
+    mobile: safeNonEmptyStr(raw.mobile, 20, '0000000000'),
+    address: safeStr(raw.address, 300),
+    joiningDate: safeNonEmptyStr(raw.joiningDate, 15, todayISO),
+    designation: safeNonEmptyStr(raw.designation, 100, 'Staff'),
+    department: safeStr(raw.department, 100, 'Operations'),
+    status,
+    monthlySalary: safeNum(raw.monthlySalary, 0, 0),
+    dailyWage: safeNum(raw.dailyWage, 0, 0),
+    workingHours: safeNum(raw.workingHours, 9, 1, 24),
+    shiftStartTime: safeStr(raw.shiftStartTime, 10, '09:30'),
+    shiftEndTime: safeStr(raw.shiftEndTime, 10, '18:30'),
+    weeklyOff: safeNonEmptyStr(raw.weeklyOff, 20, 'Sunday'),
+    overtimeRatePerHour: safeNum(raw.overtimeRatePerHour, 0, 0),
+    bankName: safeStr(raw.bankName, 100),
+    bankAccountNumber: safeStr(raw.bankAccountNumber, 40),
+    bankIfsc: safeStr(raw.bankIfsc, 20),
+    emergencyContactName: safeStr(raw.emergencyContactName, 120),
+    emergencyContactPhone: safeStr(raw.emergencyContactPhone, 20),
+    photoUrl: safeStr(raw.photoUrl, 250000),
+    adminEmails,
+    clientUpdatedAt: safeNum(raw.clientUpdatedAt, Date.now(), 0),
+  };
+
+  // Optional allowlisted fields (only included when present and strictly clamped to schema bounds)
+  if (raw.salaryCycleModeOverride !== undefined) {
+    const mode = String(raw.salaryCycleModeOverride || '');
+    sanitized.salaryCycleModeOverride = (
+      VALID_CYCLE_MODE_OVERRIDES.has(mode) ? mode : ''
+    ) as Employee['salaryCycleModeOverride'];
+  }
+  if (raw.salaryCycleDayOverride !== undefined) {
+    sanitized.salaryCycleDayOverride = Math.round(safeNum(raw.salaryCycleDayOverride, 0, 0, 31));
+  }
+  if (Array.isArray(raw.salaryRevisions)) {
+    sanitized.salaryRevisions = raw.salaryRevisions
+      .filter((entry): entry is SalaryRevisionEntry => Boolean(entry && typeof entry === 'object'))
+      .slice(-25);
+  }
+  if (raw.resignationDate !== undefined) {
+    sanitized.resignationDate = safeStr(raw.resignationDate, 15).trim();
+  }
+  if (raw.lastWorkingDate !== undefined) {
+    sanitized.lastWorkingDate = safeStr(raw.lastWorkingDate, 15).trim();
+  }
+  if (raw.noticePeriodDays !== undefined) {
+    sanitized.noticePeriodDays = Math.round(safeNum(raw.noticePeriodDays, 30, 0, 180));
+  }
+  if (raw.resignationStatus !== undefined) {
+    const rs = String(raw.resignationStatus || '');
+    sanitized.resignationStatus = (
+      VALID_RESIGNATION_STATUSES.has(rs) ? rs : ''
+    ) as Employee['resignationStatus'];
+  }
+  if (raw.exitReason !== undefined) {
+    sanitized.exitReason = safeStr(raw.exitReason, 200).trim();
+  }
+  if (raw.noticeBuyoutOrWaived !== undefined) {
+    sanitized.noticeBuyoutOrWaived = Boolean(raw.noticeBuyoutOrWaived);
+  }
+  if (raw.finalSettlementStatus !== undefined) {
+    const fs = String(raw.finalSettlementStatus || '');
+    sanitized.finalSettlementStatus = (
+      VALID_SETTLEMENT_STATUSES.has(fs) ? fs : ''
+    ) as Employee['finalSettlementStatus'];
+  }
+  if (raw.finalSettlementAmount !== undefined) {
+    sanitized.finalSettlementAmount = safeNum(raw.finalSettlementAmount, 0, 0);
+  }
+  if (raw.finalSettlementNotes !== undefined) {
+    sanitized.finalSettlementNotes = safeStr(raw.finalSettlementNotes, 400).trim();
+  }
+  if (raw.upiId !== undefined) {
+    sanitized.upiId = safeStr(raw.upiId, 100).trim().toLowerCase().replace(/\s+/g, '');
+  }
+  if (raw.preferredPayoutMode !== undefined) {
+    const pm = String(raw.preferredPayoutMode || '');
+    sanitized.preferredPayoutMode = (
+      VALID_PAYOUT_MODES.has(pm) ? pm : ''
+    ) as Employee['preferredPayoutMode'];
+  }
+  if (raw.aadhaarNumber !== undefined) {
+    sanitized.aadhaarNumber = safeStr(raw.aadhaarNumber, 20).trim();
+  }
+  if (raw.aadhaarDocUrl !== undefined) {
+    sanitized.aadhaarDocUrl = safeStr(raw.aadhaarDocUrl, 200000);
+  }
+  if (raw.aadhaarVerified !== undefined) {
+    sanitized.aadhaarVerified = Boolean(raw.aadhaarVerified);
+  }
+  if (raw.aadhaarVerifiedAt !== undefined) {
+    sanitized.aadhaarVerifiedAt = safeStr(raw.aadhaarVerifiedAt, 40).trim();
+  }
+  if (raw.aadhaarVerificationMethod !== undefined) {
+    const am = String(raw.aadhaarVerificationMethod || '');
+    sanitized.aadhaarVerificationMethod = (
+      VALID_AADHAAR_METHODS.has(am) ? am : ''
+    ) as Employee['aadhaarVerificationMethod'];
+  }
+  if (raw.panNumber !== undefined) {
+    sanitized.panNumber = safeStr(raw.panNumber, 20).trim();
+  }
+  if (raw.panDocUrl !== undefined) {
+    sanitized.panDocUrl = safeStr(raw.panDocUrl, 200000);
+  }
+  if (raw.drivingLicenseNumber !== undefined) {
+    sanitized.drivingLicenseNumber = safeStr(raw.drivingLicenseNumber, 30).trim();
+  }
+  if (raw.drivingLicenseExpiry !== undefined) {
+    sanitized.drivingLicenseExpiry = safeStr(raw.drivingLicenseExpiry, 15).trim();
+  }
+  if (raw.drivingLicenseDocUrl !== undefined) {
+    sanitized.drivingLicenseDocUrl = safeStr(raw.drivingLicenseDocUrl, 200000);
+  }
+  if (raw.pfEnabled !== undefined) {
+    sanitized.pfEnabled = Boolean(raw.pfEnabled);
+  }
+  if (raw.uanNumber !== undefined) {
+    sanitized.uanNumber = safeStr(raw.uanNumber, 24).trim();
+  }
+  if (raw.esiEnabled !== undefined) {
+    sanitized.esiEnabled = Boolean(raw.esiEnabled);
+  }
+  if (raw.esicNumber !== undefined) {
+    sanitized.esicNumber = safeStr(raw.esicNumber, 24).trim();
+  }
+
+  return sanitized;
 }
 
 export async function recordAuditLog(params: {
@@ -231,7 +421,11 @@ async function runFlushPass(): Promise<SyncRunResult> {
         remoteSnap = null;
       }
 
-      const payload = stripFirestoreMeta(item.payload);
+      const rawPayload = stripFirestoreMeta(item.payload);
+      const payload: Record<string, unknown> =
+        item.collection === 'employees'
+          ? (sanitizeEmployeeRecord(rawPayload, item.docId) as unknown as Record<string, unknown>)
+          : rawPayload;
       if (remoteSnap && remoteSnap.exists()) {
         const remoteData = remoteSnap.data() as Record<string, unknown>;
         const remoteClientTs = Number(remoteData.clientUpdatedAt || 0);
@@ -444,9 +638,40 @@ export async function pullCloudToLocal(role: UserRole): Promise<PullCloudResult>
           result.pulled++;
         }
       }
-      // NOTE: Never silently delete local records that are absent from cloud during pull.
-      // Local-only entries may represent valid unsynced work from this device and must be preserved.
-      void remoteIds;
+
+      // Safely prune cloud-deleted records on other devices (e.g., Preview <-> Installed App):
+      // ONLY delete local rows that (1) are NOT pending in syncQueue, (2) already carry Firestore
+      // server timestamps (proving they were previously synced from cloud, never unsynced local work),
+      // and (3) are absent from the authoritative cloud snapshot.
+      const prunableCollections: SyncCollectionName[] = [
+        'payrolls',
+        'salaryPayments',
+        'advances',
+        'attendance',
+        'attendanceCorrections',
+        'leaves',
+        'workTasks',
+        'overtimeEntries',
+        'expenses',
+        'safetyRecords',
+        'businessDocuments',
+        'announcements',
+      ];
+      if (isAdminRole && prunableCollections.includes(colName)) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const allLocalRows = (await (table as any).toArray()) as Array<Record<string, unknown>>;
+        for (const localRow of allLocalRows) {
+          const localId = String(localRow.id || '');
+          if (!localId || remoteIds.has(localId)) continue;
+          if (pendingQueueKeys.has(`${colName}:${localId}`)) continue;
+          const wasCloudSynced = Boolean(localRow.updatedAt || localRow.createdAt);
+          if (wasCloudSynced) {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            await (table as any).delete(localId);
+            result.pruned++;
+          }
+        }
+      }
     } catch (err) {
       result.failedCollections.push(colName);
       handleFirestoreError(err, OperationType.LIST, colName, false);

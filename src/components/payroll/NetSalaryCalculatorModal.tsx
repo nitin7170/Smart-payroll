@@ -622,7 +622,7 @@ export const NetSalaryCalculatorModal: React.FC<NetSalaryCalculatorModalProps> =
           </div>
 
           {/* Scenario Presets */}
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800 overflow-x-auto">
+          <div className="grid grid-cols-2 sm:inline-flex sm:items-center gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800 w-full lg:w-auto">
             {SCENARIO_PRESETS.map((preset) => {
               const isActive = activePreset === preset.id;
               return (
@@ -631,7 +631,7 @@ export const NetSalaryCalculatorModal: React.FC<NetSalaryCalculatorModalProps> =
                   type="button"
                   onClick={() => applyPreset(preset.id)}
                   title={preset.summary}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0 ${
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition text-center whitespace-nowrap ${
                     isActive
                       ? 'bg-white dark:bg-slate-900 text-[#0052CC] dark:text-sky-400 shadow-2xs'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'

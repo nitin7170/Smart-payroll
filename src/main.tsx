@@ -4,9 +4,31 @@ import App from './App.tsx';
 import './index.css';
 
 if (import.meta.env.PROD) {
-  // Register offline Service Worker in production builds
+  // Register offline Service Worker in production builds and auto-apply newly published updates
+  const hadController =
+    typeof navigator !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    Boolean(navigator.serviceWorker.controller);
+  let swReloading = false;
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || swReloading) return;
+      swReloading = true;
+      window.location.reload();
+    });
+  }
+
   registerSW({
     immediate: true,
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return;
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          void registration.update().catch(() => {});
+        }
+      });
+    },
     onOfflineReady() {
       console.info('JAIN ATTENDANCE & PAYROLL is ready for offline use.');
     },

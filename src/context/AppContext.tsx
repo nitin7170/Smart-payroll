@@ -28,6 +28,7 @@ import {
   resolveSyncConflict,
   restoreRecoveredAuditEntries,
   restoreWorkspaceBackupJson,
+  sanitizeEmployeeRecord,
   saveLocalAndQueue,
   scanRecoverableAuditEntries,
 } from '../services/syncEngine';
@@ -129,7 +130,7 @@ const SESSION_CACHE_KEY = 'jain_payroll_offline_session_v1';
 const DEMO_PURGED_KEY = 'jain_demo_data_purged_v1';
 const PRORATA_DRAFT_RECALC_KEY = 'jain_attendance_prorata_recalc_v2';
 const ADVANCE_DEDUP_RECALC_KEY = 'jain_payroll_advance_dedup_v1';
-const ADVANCE_LEDGER_HEAL_KEY = 'jain_advance_ledger_heal_v1';
+const ADVANCE_LEDGER_HEAL_KEY = 'jain_advance_ledger_heal_v2';
 const THEME_STORAGE_KEY = 'jain_payroll_theme_v1';
 const DISMISSED_RECOVERY_KEY = 'jain_dismissed_recovery_ids_v1';
 
@@ -485,6 +486,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const parts: string[] = [];
           if (pushRes.pushed > 0) parts.push(`${pushRes.pushed} uploaded`);
           if (pullRes.pulled > 0) parts.push(`${pullRes.pulled} updated`);
+          if (pullRes.pruned > 0) parts.push(`${pullRes.pruned} removed`);
           if (parts.length > 0) {
             notify(`Cloud sync complete (${parts.join(', ')}).`, 'success');
           } else {
@@ -1171,11 +1173,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const saveEmployee = useCallback(
     async (emp: Employee, isNew = false) => {
       const prev = await localDb.employees.get(emp.id);
-      const next: Employee = {
-        ...emp,
-        adminEmails: getAdminEmailsList(),
-        clientUpdatedAt: Date.now(),
-      };
+      const next: Employee = sanitizeEmployeeRecord(
+        {
+          ...(emp as unknown as Record<string, unknown>),
+          adminEmails: getAdminEmailsList(),
+          clientUpdatedAt: Date.now(),
+        },
+        emp.id,
+        getAdminEmailsList()
+      );
       await saveLocalAndQueue('employees', next.id, next as unknown as Record<string, unknown>, prev?.clientUpdatedAt || 0);
       await logAction(
         isNew ? 'CREATE_EMPLOYEE' : 'UPDATE_EMPLOYEE',
@@ -1493,9 +1499,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         0
       );
 
-      // 3. Settle manual advance recovery once when salary becomes fully PAID
+      // 3. Settle advance recovery once when first payout (partial or full) is recorded
       if (shouldSettleAdvances) {
-        const advanceUpdates = buildAdvanceSettlementUpdates(authoritativePayroll, allAdvances);
+        const advanceUpdates = buildAdvanceSettlementUpdates(nextPayroll, allAdvances);
         for (const updatedAdv of advanceUpdates) {
           const prevAdv = allAdvances.find((a) => a.id === updatedAdv.id);
           await saveLocalAndQueue(
@@ -1606,7 +1612,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         parentPayroll.clientUpdatedAt || 0
       );
 
-      if (parentPayroll.status === 'paid' && outcome.updatedPayroll.status !== 'paid') {
+      if (
+        (parentPayroll.status === 'paid' || parentPayroll.status === 'partially_paid') &&
+        outcome.updatedPayroll.status !== 'paid' &&
+        outcome.updatedPayroll.status !== 'partially_paid'
+      ) {
         await reconcileAdvancesForEmployees([parentPayroll.employeeId]);
         await refreshDraftPayrollsForEmployees([parentPayroll.employeeId]);
       }

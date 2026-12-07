@@ -172,7 +172,7 @@ service cloud.firestore {
       (!('notificationPrefs' in data) || data.notificationPrefs is map) &&
       (!('employeePermissions' in data) || data.employeePermissions is map) &&
       (!('defaultNoticePeriodDays' in data) || (isNum(data.defaultNoticePeriodDays) && data.defaultNoticePeriodDays >= 0 && data.defaultNoticePeriodDays <= 180)) &&
-      isNum(data.payrollCycleDay) && data.payrollCycleDay >= 1 && data.payrollCycleDay <= 28 &&
+      isNum(data.payrollCycleDay) && data.payrollCycleDay >= 1 && data.payrollCycleDay <= 31 &&
       isNonEmptyStr(data.currency, 10) &&
       isNonEmptyStr(data.dateFormat, 20) &&
       isStr(data.qrRotationSecret, 64) &&
@@ -256,7 +256,7 @@ service cloud.firestore {
       isStr(data.address, 300) &&
       isNonEmptyStr(data.joiningDate, 15) &&
       isNonEmptyStr(data.designation, 100) &&
-      isNonEmptyStr(data.department, 100) &&
+      isStr(data.department, 100) &&
       data.status in ['active', 'inactive', 'terminated', 'archived'] &&
       isNum(data.monthlySalary) && data.monthlySalary >= 0 &&
       isNum(data.dailyWage) && data.dailyWage >= 0 &&
@@ -266,7 +266,7 @@ service cloud.firestore {
       isNonEmptyStr(data.weeklyOff, 20) &&
       isNum(data.overtimeRatePerHour) && data.overtimeRatePerHour >= 0 &&
       (!('salaryCycleModeOverride' in data) || data.salaryCycleModeOverride in ['', 'joining_date', 'fixed_day']) &&
-      (!('salaryCycleDayOverride' in data) || (isNum(data.salaryCycleDayOverride) && data.salaryCycleDayOverride >= 0 && data.salaryCycleDayOverride <= 28)) &&
+      (!('salaryCycleDayOverride' in data) || (isNum(data.salaryCycleDayOverride) && data.salaryCycleDayOverride >= 0 && data.salaryCycleDayOverride <= 31)) &&
       (!('salaryRevisions' in data) || (data.salaryRevisions is list && data.salaryRevisions.size() <= 25 && (data.salaryRevisions.size() == 0 || data.salaryRevisions[0] is map))) &&
       (!('resignationDate' in data) || isStr(data.resignationDate, 15)) &&
       (!('lastWorkingDate' in data) || isStr(data.lastWorkingDate, 15)) &&
@@ -285,7 +285,7 @@ service cloud.firestore {
       (!('aadhaarNumber' in data) || isStr(data.aadhaarNumber, 20)) &&
       (!('aadhaarDocUrl' in data) || isStr(data.aadhaarDocUrl, 200000)) &&
       (!('aadhaarVerified' in data) || data.aadhaarVerified is bool) &&
-      (!('aadhaarVerifiedAt' in data) || isStr(data.aadhaarVerifiedAt, 20)) &&
+      (!('aadhaarVerifiedAt' in data) || isStr(data.aadhaarVerifiedAt, 40)) &&
       (!('aadhaarVerificationMethod' in data) || data.aadhaarVerificationMethod in ['', 'uidai_qr', 'uidai_xml']) &&
       (!('panNumber' in data) || isStr(data.panNumber, 20)) &&
       (!('panDocUrl' in data) || isStr(data.panDocUrl, 200000)) &&
@@ -298,7 +298,7 @@ service cloud.firestore {
       (!('esicNumber' in data) || isStr(data.esicNumber, 24)) &&
       isStr(data.emergencyContactName, 120) &&
       isStr(data.emergencyContactPhone, 20) &&
-      isStr(data.photoUrl, 150000) &&
+      isStr(data.photoUrl, 250000) &&
       isValidAdminEmails(data.adminEmails) &&
       isNum(data.clientUpdatedAt) &&
       data.createdAt is timestamp &&
@@ -912,8 +912,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         hasRole(['SUPER_ADMIN', 'HR_ADMIN']);
       allow update: if isVerified() && isValidId(employeeId) && isValidEmployee(incoming()) &&
-        incoming().id == existing().id &&
-        incoming().createdAt == existing().createdAt &&
+        incoming().id == employeeId &&
+        (!('id' in existing()) || incoming().id == existing().id) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isSuperAdmin() ||
@@ -922,7 +923,8 @@ service cloud.firestore {
             'designation', 'department', 'status', 'monthlySalary', 'dailyWage',
             'workingHours', 'shiftStartTime', 'shiftEndTime', 'weeklyOff',
             'overtimeRatePerHour', 'salaryCycleModeOverride', 'salaryCycleDayOverride', 'salaryRevisions',
-            'resignationDate', 'lastWorkingDate', 'finalSettlementStatus', 'finalSettlementAmount', 'finalSettlementNotes',
+            'resignationDate', 'lastWorkingDate', 'noticePeriodDays', 'resignationStatus',
+            'exitReason', 'noticeBuyoutOrWaived', 'finalSettlementStatus', 'finalSettlementAmount', 'finalSettlementNotes',
             'bankName', 'bankAccountNumber', 'bankIfsc', 'upiId', 'preferredPayoutMode',
             'aadhaarNumber', 'aadhaarDocUrl', 'aadhaarVerified', 'aadhaarVerifiedAt', 'aadhaarVerificationMethod',
             'panNumber', 'panDocUrl',
@@ -1140,7 +1142,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           isSuperAdmin() ||
-          (existing().status == 'active' &&
+          (existing().status in ['active', 'settled'] &&
            hasRole(['ACCOUNTS_ADMIN']) &&
            incoming().diff(existing()).affectedKeys().hasOnly([
              'amount', 'advanceDate', 'monthlyRecoveryAmount', 'recoveredAmount',

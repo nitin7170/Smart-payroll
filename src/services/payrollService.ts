@@ -208,7 +208,7 @@ export function getUnallocatedAdvancesForPeriod(params: {
     .filter((p) => {
       if (p.employeeId !== employeeId) return false;
       if (excludePayrollId && p.id === excludePayrollId) return false;
-      if (p.status === 'paid') return false;
+      if (p.status === 'paid' || p.status === 'partially_paid') return false;
       if (!(p.advanceRecovery > 0)) return false;
 
       const pStart = p.payrollStartDate || `${p.month}-01`;
@@ -1048,7 +1048,12 @@ export function reconcileAdvancesAgainstPaidPayrolls(params: {
     );
 
     const paidPayrolls = payrolls
-      .filter((p) => p.employeeId === employeeId && p.status === 'paid' && p.advanceRecovery > 0)
+      .filter(
+        (p) =>
+          p.employeeId === employeeId &&
+          (p.status === 'paid' || p.status === 'partially_paid') &&
+          p.advanceRecovery > 0
+      )
       .sort((a, b) =>
         (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
       );
@@ -1427,7 +1432,7 @@ export function reconcileDuplicateAdvanceDeductions(params: {
 
   const byEmployee = new Map<string, PayrollRecord[]>();
   for (const p of payrolls) {
-    if (p.status === 'paid') continue;
+    if (p.status === 'paid' || p.status === 'partially_paid') continue;
     const list = byEmployee.get(p.employeeId) || [];
     list.push(p);
     byEmployee.set(p.employeeId, list);
