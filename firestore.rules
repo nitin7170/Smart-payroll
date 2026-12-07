@@ -115,7 +115,7 @@ service cloud.firestore {
         'payslipBankIfsc', 'payslipBankBranch', 'payslipShowBankDetails', 'salaryTemplates',
         'pfEnabled', 'pfEmployeeRatePct', 'pfEmployerRatePct', 'pfWageCeiling',
         'esiEnabled', 'esiEmployeeRatePct', 'esiEmployerRatePct', 'esiWageCeiling',
-        'notificationPrefs', 'employeePermissions',
+        'notificationPrefs', 'employeePermissions', 'defaultNoticePeriodDays',
         'payrollCycleDay', 'currency', 'dateFormat',
         'qrRotationSecret', 'adminEmails', 'clientUpdatedAt', 'updatedAt'
       ]) &&
@@ -171,6 +171,7 @@ service cloud.firestore {
       (!('esiWageCeiling' in data) || (isNum(data.esiWageCeiling) && data.esiWageCeiling >= 0 && data.esiWageCeiling <= 100000)) &&
       (!('notificationPrefs' in data) || data.notificationPrefs is map) &&
       (!('employeePermissions' in data) || data.employeePermissions is map) &&
+      (!('defaultNoticePeriodDays' in data) || (isNum(data.defaultNoticePeriodDays) && data.defaultNoticePeriodDays >= 0 && data.defaultNoticePeriodDays <= 180)) &&
       isNum(data.payrollCycleDay) && data.payrollCycleDay >= 1 && data.payrollCycleDay <= 28 &&
       isNonEmptyStr(data.currency, 10) &&
       isNonEmptyStr(data.dateFormat, 20) &&
@@ -237,7 +238,7 @@ service cloud.firestore {
         'joiningDate', 'designation', 'department', 'status', 'monthlySalary', 'dailyWage',
         'workingHours', 'shiftStartTime', 'shiftEndTime', 'weeklyOff', 'overtimeRatePerHour',
         'salaryCycleModeOverride', 'salaryCycleDayOverride', 'salaryRevisions',
-        'resignationDate', 'lastWorkingDate', 'finalSettlementStatus', 'finalSettlementAmount', 'finalSettlementNotes',
+        'resignationDate', 'lastWorkingDate', 'noticePeriodDays', 'resignationStatus', 'exitReason', 'noticeBuyoutOrWaived', 'finalSettlementStatus', 'finalSettlementAmount', 'finalSettlementNotes',
         'bankName', 'bankAccountNumber', 'bankIfsc', 'upiId', 'preferredPayoutMode',
         'aadhaarNumber', 'aadhaarDocUrl', 'aadhaarVerified', 'aadhaarVerifiedAt', 'aadhaarVerificationMethod',
         'panNumber', 'panDocUrl',
@@ -269,6 +270,10 @@ service cloud.firestore {
       (!('salaryRevisions' in data) || (data.salaryRevisions is list && data.salaryRevisions.size() <= 25 && (data.salaryRevisions.size() == 0 || data.salaryRevisions[0] is map))) &&
       (!('resignationDate' in data) || isStr(data.resignationDate, 15)) &&
       (!('lastWorkingDate' in data) || isStr(data.lastWorkingDate, 15)) &&
+      (!('noticePeriodDays' in data) || (isNum(data.noticePeriodDays) && data.noticePeriodDays >= 0 && data.noticePeriodDays <= 180)) &&
+      (!('resignationStatus' in data) || data.resignationStatus in ['', 'serving_notice', 'left', 'withdrawn']) &&
+      (!('exitReason' in data) || isStr(data.exitReason, 200)) &&
+      (!('noticeBuyoutOrWaived' in data) || data.noticeBuyoutOrWaived is bool) &&
       (!('finalSettlementStatus' in data) || data.finalSettlementStatus in ['', 'pending', 'settled']) &&
       (!('finalSettlementAmount' in data) || (isNum(data.finalSettlementAmount) && data.finalSettlementAmount >= 0)) &&
       (!('finalSettlementNotes' in data) || isStr(data.finalSettlementNotes, 400)) &&

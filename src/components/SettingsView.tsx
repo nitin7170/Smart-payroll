@@ -315,6 +315,10 @@ export const SettingsView: React.FC = () => {
         esiEmployeeRatePct: Math.min(10, Math.max(0, Number(form.esiEmployeeRatePct ?? 0.75) || 0)),
         esiEmployerRatePct: Math.min(15, Math.max(0, Number(form.esiEmployerRatePct ?? 3.25) || 0)),
         esiWageCeiling: Math.min(100000, Math.max(0, Math.round(Number(form.esiWageCeiling ?? 21000) || 0))),
+        defaultNoticePeriodDays: Math.min(
+          180,
+          Math.max(0, Math.round(Number(form.defaultNoticePeriodDays ?? 30) || 0))
+        ),
       });
       if (canEditRates && dirtyOtEmployeeIds.length > 0) {
         await saveAllDirtyOvertimeRates();
@@ -1180,6 +1184,52 @@ export const SettingsView: React.FC = () => {
                 }
                 className="w-full px-3.5 py-2.5 font-mono text-sm border border-slate-200 dark:border-slate-700 rounded-xl bg-slate-50/70 dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-50"
               />
+            </div>
+            <div className="sm:col-span-2 p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-800/70 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <label className="block font-bold text-slate-800 dark:text-slate-100">
+                    Default Resignation Notice Period (Days)
+                  </label>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Used to auto-calculate Date of Leaving (Last Working Day) when an employee resigns.
+                  </p>
+                </div>
+                <input
+                  type="number"
+                  min={0}
+                  max={180}
+                  disabled={!canEdit}
+                  value={form.defaultNoticePeriodDays ?? 30}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      defaultNoticePeriodDays: Math.min(
+                        180,
+                        Math.max(0, Number(e.target.value) || 0)
+                      ),
+                    })
+                  }
+                  className="w-24 px-3 py-2 font-mono text-sm font-bold text-center border border-amber-300 dark:border-amber-700 rounded-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white disabled:opacity-50"
+                />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[15, 30, 45, 60, 90].map((days) => (
+                  <button
+                    key={days}
+                    type="button"
+                    disabled={!canEdit}
+                    onClick={() => setForm({ ...form, defaultNoticePeriodDays: days })}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition ${
+                      (form.defaultNoticePeriodDays ?? 30) === days
+                        ? 'bg-amber-600 text-white border-transparent'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-amber-200 dark:border-amber-800'
+                    }`}
+                  >
+                    {days === 30 ? '30 Days (1 Month)' : days === 60 ? '60 Days (2 Months)' : `${days} Days`}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
               <label className="flex items-center gap-2 cursor-pointer">

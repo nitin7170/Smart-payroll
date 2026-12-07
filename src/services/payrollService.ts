@@ -948,6 +948,8 @@ export function applyPayrollManualAdjustments(
 
 /**
  * Builds the exact FIFO updated SalaryAdvance documents to persist when a payroll is disbursed (PAID).
+ * Strictly scoped to advances dated on or before `payroll.payrollEndDate` so paying an earlier month
+ * (e.g. October) can NEVER prematurely settle advances issued in a later month (e.g. November).
  */
 export function buildAdvanceSettlementUpdates(
   payroll: PayrollRecord,
@@ -956,29 +958,54 @@ export function buildAdvanceSettlementUpdates(
   if (payroll.advanceRecovery <= 0) return [];
 
   let remainingToRecover = round2(payroll.advanceRecovery);
+  const cutoffDate = payroll.payrollEndDate || '';
   const empActiveAdvances = advances
     .filter(
       (a) =>
         a.employeeId === payroll.employeeId &&
         a.status === 'active' &&
-        a.outstandingBalance > 0
+        a.outstandingBalance > 0 &&
+        (!cutoffDate || !a.advanceDate || a.advanceDate <= cutoffDate)
     )
     .sort((a, b) => (a.advanceDate || '').localeCompare(b.advanceDate || ''));
 
   const updates: SalaryAdvance[] = [];
   const now = Date.now();
+  const settleDate = payroll.paymentDate || payroll.payrollEndDate || getTodayISO();
+  const periodRef =
+    payroll.payrollStartDate && payroll.payrollEndDate
+      ? `Payroll ${payroll.payrollStartDate} to ${payroll.payrollEndDate}`
+      : `Payroll ${payroll.month}`;
 
   for (const adv of empActiveAdvances) {
     if (remainingToRecover <= 0) break;
     const deduct = round2(Math.min(remainingToRecover, adv.outstandingBalance));
     const newRecovered = round2(adv.recoveredAmount + deduct);
     const newOutstanding = Math.max(0, round2(adv.outstandingBalance - deduct));
+    const existingHistory = Array.isArray(adv.repaymentHistory) ? adv.repaymentHistory : [];
+    const alreadyLoggedForPayroll = existingHistory.some(
+      (h) => h.mode === 'payroll_deduction' && h.id === `pay_${payroll.id}_${adv.id}`
+    );
+    const nextHistory = alreadyLoggedForPayroll
+      ? existingHistory
+      : [
+          ...existingHistory,
+          {
+            id: `pay_${payroll.id}_${adv.id}`,
+            date: settleDate,
+            amount: deduct,
+            mode: 'payroll_deduction' as const,
+            reference: periodRef,
+            recordedBy: payroll.approvedBy || 'Payroll Auto-Recovery',
+          },
+        ].slice(-30);
 
     updates.push({
       ...adv,
       recoveredAmount: newRecovered,
       outstandingBalance: newOutstanding,
       status: newOutstanding <= 0 ? 'settled' : 'active',
+      repaymentHistory: nextHistory,
       clientUpdatedAt: now,
     });
 
@@ -986,6 +1013,156 @@ export function buildAdvanceSettlementUpdates(
   }
 
   return updates;
+}
+
+/**
+ * Reconciles employees' SalaryAdvance balances against their actual PAID payrolls + manual non-payroll repayments.
+ *
+ * Fixes two corruption cases safely without ever double-deducting or erasing manual cash/UPI repayments:
+ * 1) Orphaned settled advances left behind when a PAID payroll was deleted, cleared, or reversed.
+ * 2) Advances dated in a later cycle that were over-settled beyond total paid payroll deductions.
+ */
+export function reconcileAdvancesAgainstPaidPayrolls(params: {
+  employeeIds?: string[];
+  advances: SalaryAdvance[];
+  payrolls: PayrollRecord[];
+}): SalaryAdvance[] {
+  const { employeeIds, advances, payrolls } = params;
+  const empFilter = employeeIds && employeeIds.length > 0 ? new Set(employeeIds) : null;
+
+  const advancesByEmp = new Map<string, SalaryAdvance[]>();
+  for (const adv of advances) {
+    if (empFilter && !empFilter.has(adv.employeeId)) continue;
+    if (adv.approvalStatus === 'rejected') continue;
+    const list = advancesByEmp.get(adv.employeeId) || [];
+    list.push(adv);
+    advancesByEmp.set(adv.employeeId, list);
+  }
+
+  const changed: SalaryAdvance[] = [];
+  const now = Date.now();
+
+  for (const [employeeId, empAdvances] of advancesByEmp.entries()) {
+    const sortedAdvances = [...empAdvances].sort((a, b) =>
+      (a.advanceDate || '').localeCompare(b.advanceDate || '')
+    );
+
+    const paidPayrolls = payrolls
+      .filter((p) => p.employeeId === employeeId && p.status === 'paid' && p.advanceRecovery > 0)
+      .sort((a, b) =>
+        (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
+      );
+
+    // Compute each advance's non-payroll manual repayments (cash/upi/bank/other)
+    const manualById = new Map<string, number>();
+    const manualHistoryById = new Map<string, NonNullable<SalaryAdvance['repaymentHistory']>>();
+    let totalCurrentPayrollRecovered = 0;
+
+    for (const adv of sortedAdvances) {
+      const manualEntries = (adv.repaymentHistory || []).filter(
+        (h) => h.mode !== 'payroll_deduction'
+      );
+      const manualSum = round2(
+        manualEntries.reduce((s, h) => s + Math.max(0, Number(h.amount) || 0), 0)
+      );
+      manualById.set(adv.id, Math.min(round2(adv.amount), manualSum));
+      manualHistoryById.set(adv.id, manualEntries);
+      totalCurrentPayrollRecovered = round2(
+        totalCurrentPayrollRecovered + Math.max(0, round2(adv.recoveredAmount - manualSum))
+      );
+    }
+
+    const totalPaidPayrollRecovery = round2(
+      paidPayrolls.reduce((s, p) => s + Math.max(0, Number(p.advanceRecovery) || 0), 0)
+    );
+
+    // Replay all PAID payrolls FIFO strictly up to each paid payroll's payrollEndDate first;
+    // if an older paid payroll historically deducted more than advances <= payrollEndDate,
+    // carry overflow FIFO so we never double-deduct an employee who already paid it in an earlier salary.
+    const expectedPayrollById = new Map<string, number>();
+    const payrollHistoryById = new Map<string, NonNullable<SalaryAdvance['repaymentHistory']>>();
+    for (const adv of sortedAdvances) {
+      expectedPayrollById.set(adv.id, 0);
+      payrollHistoryById.set(adv.id, []);
+    }
+
+    for (const p of paidPayrolls) {
+      let rem = round2(p.advanceRecovery);
+      const cutoff = p.payrollEndDate || '';
+      const settleDate = p.paymentDate || p.payrollEndDate || getTodayISO();
+      const periodRef =
+        p.payrollStartDate && p.payrollEndDate
+          ? `Payroll ${p.payrollStartDate} to ${p.payrollEndDate}`
+          : `Payroll ${p.month}`;
+
+      const allocatePass = (enforceCutoff: boolean) => {
+        for (const adv of sortedAdvances) {
+          if (rem <= 0) break;
+          if (enforceCutoff && cutoff && adv.advanceDate && adv.advanceDate > cutoff) continue;
+          const manual = manualById.get(adv.id) ?? 0;
+          const already = expectedPayrollById.get(adv.id) ?? 0;
+          const avail = Math.max(0, round2(adv.amount - manual - already));
+          if (avail <= 0) continue;
+          const used = round2(Math.min(rem, avail));
+          expectedPayrollById.set(adv.id, round2(already + used));
+          const hist = payrollHistoryById.get(adv.id) || [];
+          hist.push({
+            id: `pay_${p.id}_${adv.id}`,
+            date: settleDate,
+            amount: used,
+            mode: 'payroll_deduction',
+            reference: periodRef,
+            recordedBy: p.approvedBy || 'Payroll Auto-Recovery',
+          });
+          payrollHistoryById.set(adv.id, hist);
+          rem = round2(rem - used);
+        }
+      };
+
+      // Pass 1: Strict period cutoff
+      allocatePass(true);
+      // Pass 2: Historical overflow (only if paid payroll actually deducted more than cutoff advances)
+      if (rem > 0.005) {
+        allocatePass(false);
+      }
+    }
+
+    // Only apply reconciliation updates when payroll-backed recovery actually disagrees with stored balances
+    // (preserves any untouched legacy manual settlements when employee has zero paid-payroll discrepancy)
+    const hasExcessOrMissingRecovery =
+      Math.abs(totalCurrentPayrollRecovered - totalPaidPayrollRecovery) > 0.005;
+
+    for (const adv of sortedAdvances) {
+      const manual = manualById.get(adv.id) ?? 0;
+      const expectedPayroll = expectedPayrollById.get(adv.id) ?? 0;
+      const expectedRecovered = Math.min(round2(adv.amount), round2(manual + expectedPayroll));
+      const expectedOutstanding = Math.max(0, round2(adv.amount - expectedRecovered));
+      const expectedStatus: 'active' | 'settled' = expectedOutstanding <= 0 ? 'settled' : 'active';
+
+      if (
+        hasExcessOrMissingRecovery &&
+        (Math.abs(adv.recoveredAmount - expectedRecovered) > 0.005 ||
+          Math.abs(adv.outstandingBalance - expectedOutstanding) > 0.005 ||
+          adv.status !== expectedStatus)
+      ) {
+        const mergedHistory = [
+          ...(manualHistoryById.get(adv.id) || []),
+          ...(payrollHistoryById.get(adv.id) || []),
+        ].slice(-30);
+
+        changed.push({
+          ...adv,
+          recoveredAmount: expectedRecovered,
+          outstandingBalance: expectedOutstanding,
+          status: expectedStatus,
+          repaymentHistory: mergedHistory,
+          clientUpdatedAt: now,
+        });
+      }
+    }
+  }
+
+  return changed;
 }
 
 /**
@@ -1345,6 +1522,7 @@ export const payrollService = {
   recalculatePayrollStatement,
   applyPayrollManualAdjustments,
   buildAdvanceSettlementUpdates,
+  reconcileAdvancesAgainstPaidPayrolls,
   reconcileDuplicateAdvanceDeductions,
   buildEmployeeCycleSchedules,
   computeEmployeePreviousBalance,

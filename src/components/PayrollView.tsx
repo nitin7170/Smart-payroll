@@ -78,6 +78,10 @@ import {
 import { SalaryPaymentModal } from './payroll/SalaryPaymentModal';
 import { PaymentHistoryScreen } from './payroll/PaymentHistoryScreen';
 import { BilingualDigestModal } from './payroll/BilingualDigestModal';
+import {
+  EmployeeAttendanceHeatmap,
+  EmployeeMiniHeatStrip,
+} from './payroll/EmployeeAttendanceHeatmap';
 import { PayslipCustomizationModal } from './payroll/PayslipCustomizationModal';
 import { SalaryTemplatesScreen } from './payroll/SalaryTemplatesScreen';
 import { NetSalaryCalculatorModal } from './payroll/NetSalaryCalculatorModal';
@@ -188,6 +192,7 @@ export const PayrollView: React.FC = () => {
     savePayroll,
     saveBulkPayrolls,
     deletePayroll,
+    reopenPeriodAdvances,
     saveEmployee,
     saveSettings,
     clearSelectedPayrollEntries,
@@ -204,6 +209,7 @@ export const PayrollView: React.FC = () => {
   const todayISO = getTodayISO();
 
   const [clearPayrollModalOpen, setClearPayrollModalOpen] = useState(false);
+  const [reopeningAdvances, setReopeningAdvances] = useState(false);
   const [payslipSetupOpen, setPayslipSetupOpen] = useState(false);
   const [netCalcOpen, setNetCalcOpen] = useState(false);
   const [whatsappQueueOpen, setWhatsappQueueOpen] = useState(false);
@@ -546,8 +552,28 @@ export const PayrollView: React.FC = () => {
     const empActiveAdvances = empAllAdvances.filter(
       (a) => a.status === 'active' && a.outstandingBalance > 0
     );
+    const empEligibleActiveAdvances = empActiveAdvances.filter(
+      (a) => !a.advanceDate || a.advanceDate <= cycleEnd
+    );
     const empActiveAdvancesTotal =
       Math.round(empActiveAdvances.reduce((sum, a) => sum + a.outstandingBalance, 0) * 100) / 100;
+    const empEligibleActiveAdvancesTotal =
+      Math.round(
+        empEligibleActiveAdvances.reduce((sum, a) => sum + a.outstandingBalance, 0) * 100
+      ) / 100;
+    const empSettledPeriodAdvances = empPeriodAdvances.filter(
+      (a) => a.status === 'settled' && a.approvalStatus !== 'rejected' && a.recoveredAmount > 0
+    );
+    const empReopenablePeriodAmount =
+      Math.round(
+        empSettledPeriodAdvances.reduce((sum, a) => {
+          const manualSum = (a.repaymentHistory || [])
+            .filter((entry) => entry.mode !== 'payroll_deduction')
+            .reduce((s, entry) => s + (Number(entry.amount) || 0), 0);
+          const reopenable = Math.max(0, a.amount - manualSum - a.outstandingBalance);
+          return sum + reopenable;
+        }, 0) * 100
+      ) / 100;
     const empTotalAdvancesGiven =
       Math.round(empAllAdvances.reduce((sum, a) => sum + a.amount, 0) * 100) / 100;
     const empTotalAdvancesRecovered =
@@ -663,6 +689,9 @@ export const PayrollView: React.FC = () => {
       empPeriodAdvances,
       empActiveAdvances,
       empActiveAdvancesTotal,
+      empEligibleActiveAdvancesTotal,
+      empSettledPeriodAdvances,
+      empReopenablePeriodAmount,
       empTotalAdvancesGiven,
       empTotalAdvancesRecovered,
       empPeriodAdvancesTotal,
@@ -1463,6 +1492,9 @@ export const PayrollView: React.FC = () => {
       empPeriodAdvances,
       empActiveAdvances,
       empActiveAdvancesTotal,
+      empEligibleActiveAdvancesTotal,
+      empSettledPeriodAdvances,
+      empReopenablePeriodAmount,
       empTotalAdvancesGiven,
       empTotalAdvancesRecovered,
       empPeriodAdvancesTotal,
@@ -2299,6 +2331,20 @@ export const PayrollView: React.FC = () => {
           </div>
         </div>
 
+        {/* PER-EMPLOYEE ATTENDANCE HEATMAP (Cycle & Calendar Month) */}
+        <EmployeeAttendanceHeatmap
+          employee={employee}
+          attendance={attendance}
+          cycleStart={cycleStart}
+          cycleEnd={cycleEnd}
+          weeklyOffDays={settings.weeklyOffDays}
+          publicHolidays={settings.publicHolidays}
+          todayISO={todayISO}
+          onOpenDate={(isoDate) =>
+            navigateTo('attendance', { attendanceSubTab: 'manual', attendanceDate: isoDate })
+          }
+        />
+
         {/* SALARY BREAKDOWN CARD */}
         <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 rounded-3xl p-4 shadow-[0_4px_16px_rgba(15,23,42,0.05)] space-y-3">
           <button
@@ -2428,13 +2474,18 @@ export const PayrollView: React.FC = () => {
                               <HandCoins className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                               <span>Salary Advance</span>
                             </label>
-                            {empActiveAdvancesTotal > 0 && (
-                              <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-amber-700 dark:text-amber-300 font-semibold">
-                                <span>Active balance: {formatINR(empActiveAdvancesTotal)}</span>
-                                {Number(detailAdvanceDraft) !== empActiveAdvancesTotal && (
+                            {empEligibleActiveAdvancesTotal > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] text-amber-700 dark:text-amber-300 font-semibold">
+                                <span>
+                                  Eligible up to {formatShortDate(cycleEnd)}:{' '}
+                                  {formatINR(empEligibleActiveAdvancesTotal)}
+                                </span>
+                                {Number(detailAdvanceDraft) !== empEligibleActiveAdvancesTotal && (
                                   <button
                                     type="button"
-                                    onClick={() => setDetailAdvanceDraft(String(empActiveAdvancesTotal))}
+                                    onClick={() =>
+                                      setDetailAdvanceDraft(String(empEligibleActiveAdvancesTotal))
+                                    }
                                     className="px-1.5 py-0.2 rounded-md bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 hover:underline font-bold"
                                   >
                                     Apply full
@@ -2556,9 +2607,10 @@ export const PayrollView: React.FC = () => {
                             <HandCoins className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                             <span>Salary Advance</span>
                           </span>
-                          {!record && empActiveAdvancesTotal > 0 && (
+                          {!record && empEligibleActiveAdvancesTotal > 0 && (
                             <span className="block text-[10px] text-amber-700 dark:text-amber-300 font-semibold">
-                              Auto-adjusted from active advances ({formatINR(empActiveAdvancesTotal)})
+                              Auto-adjusted from advances up to {formatShortDate(cycleEnd)} (
+                              {formatINR(empEligibleActiveAdvancesTotal)})
                             </span>
                           )}
                         </div>
@@ -2630,6 +2682,56 @@ export const PayrollView: React.FC = () => {
                       )}
                     </>
                   )}
+
+                  {/* Helpful explanation & 1-tap recovery when advances dated in this cycle are already marked Settled */}
+                  {empReopenablePeriodAmount > 0 &&
+                    effectiveAdvance === 0 &&
+                    record?.status !== 'paid' && (
+                      <div className="rounded-2xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/70 p-2.5 space-y-2">
+                        <div className="flex items-start gap-2 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                          <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                          <span>
+                            <strong className="font-mono tabular-nums">
+                              {formatINR(empReopenablePeriodAmount)}
+                            </strong>{' '}
+                            in advances from this period ({empSettledPeriodAdvances.length}{' '}
+                            {empSettledPeriodAdvances.length === 1 ? 'entry' : 'entries'}) are
+                            already marked <strong>Settled</strong> (recovered in an earlier paid
+                            payroll or prior run), so ₹0 was adjusted here.
+                          </span>
+                        </div>
+                        {canManage && paymentSummary.totalPaid === 0 && (
+                          <button
+                            type="button"
+                            disabled={reopeningAdvances}
+                            onClick={async () => {
+                              setReopeningAdvances(true);
+                              try {
+                                const res = await reopenPeriodAdvances(
+                                  employee.id,
+                                  cycleStart,
+                                  cycleEnd,
+                                  record?.id
+                                );
+                                if (res.updatedPayroll) {
+                                  setDetailAdvanceDraft(String(res.updatedPayroll.advanceRecovery));
+                                }
+                              } finally {
+                                setReopeningAdvances(false);
+                              }
+                            }}
+                            className="w-full py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white text-[11px] font-bold shadow-2xs inline-flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>
+                              {reopeningAdvances
+                                ? 'Reopening Period Advances…'
+                                : `Reopen ${formatINR(empReopenablePeriodAmount)} & Apply to This Payroll`}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                 </div>
               </div>
 
@@ -3958,6 +4060,15 @@ export const PayrollView: React.FC = () => {
                         <Calendar className="w-3 h-3 text-[#1A85FF] shrink-0" />
                         <span>{formatCompactPeriod(row.cycle.startDate, row.cycle.endDate)}</span>
                       </div>
+                      <EmployeeMiniHeatStrip
+                        employee={row.employee}
+                        attendance={attendance}
+                        cycleStart={row.cycle.startDate}
+                        cycleEnd={row.cycle.endDate}
+                        weeklyOffDays={settings.weeklyOffDays}
+                        publicHolidays={settings.publicHolidays}
+                        todayISO={todayISO}
+                      />
                       {(row.payroll ? row.payroll.advanceRecovery : row.previewRecord.advanceRecovery) > 0 && (
                         <div className="text-[10px] font-bold text-amber-700 dark:text-amber-300 mt-0.5">
                           Advance Deducted: −

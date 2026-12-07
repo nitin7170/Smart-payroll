@@ -195,6 +195,30 @@ export const DashboardView: React.FC = () => {
     };
   }, [activeEmployees, todayISO]);
 
+  // Notice Period Alert Banner (only shown when >= 1 active employee is serving resignation notice)
+  const noticePeriodAlerts = useMemo(() => {
+    const onNotice = activeEmployees
+      .filter((emp) => emp.resignationStatus === 'serving_notice')
+      .sort((a, b) => (a.lastWorkingDate || '9999-99-99').localeCompare(b.lastWorkingDate || '9999-99-99'));
+    if (onNotice.length === 0) {
+      return { count: 0, dueCount: 0, nearestName: '', nearestLwd: '', nearestDaysLeft: 0 };
+    }
+    const nearest = onNotice[0];
+    const nearestDaysLeft = nearest.lastWorkingDate
+      ? diffDaysISO(todayISO, nearest.lastWorkingDate.slice(0, 10))
+      : 0;
+    const dueCount = onNotice.filter(
+      (e) => e.lastWorkingDate && diffDaysISO(todayISO, e.lastWorkingDate.slice(0, 10)) <= 0
+    ).length;
+    return {
+      count: onNotice.length,
+      dueCount,
+      nearestName: nearest.fullName,
+      nearestLwd: nearest.lastWorkingDate || '',
+      nearestDaysLeft,
+    };
+  }, [activeEmployees, todayISO]);
+
   // Shared active employee current-cycle schedules
   const employeeSchedules = useMemo(
     () =>
@@ -857,6 +881,52 @@ export const DashboardView: React.FC = () => {
           </div>
           <span className="shrink-0 inline-flex items-center gap-0.5 text-[11px] font-extrabold text-[#1A85FF] dark:text-blue-400">
             <span>Remind</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </span>
+        </button>
+      )}
+
+      {/* 2A-2. Active Notice Period Alert Strip (hidden when no staff on notice) */}
+      {role !== 'EMPLOYEE' && noticePeriodAlerts.count > 0 && (
+        <button
+          type="button"
+          onClick={() => navigateTo('employees', { employeeSearch: noticePeriodAlerts.nearestName })}
+          className={`w-full rounded-2xl border px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-left transition-colors ${
+            noticePeriodAlerts.dueCount > 0
+              ? 'bg-rose-50/90 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/70 hover:bg-rose-100/70'
+              : 'bg-amber-50/90 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800/70 hover:bg-amber-100/70'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Clock
+              className={`w-4 h-4 shrink-0 ${
+                noticePeriodAlerts.dueCount > 0
+                  ? 'text-[#E11D48] dark:text-rose-400'
+                  : 'text-[#D97706] dark:text-amber-400'
+              }`}
+            />
+            <div className="min-w-0 text-xs leading-snug">
+              <span
+                className={`font-extrabold ${
+                  noticePeriodAlerts.dueCount > 0
+                    ? 'text-[#9F1239] dark:text-rose-200'
+                    : 'text-[#92400E] dark:text-amber-200'
+                }`}
+              >
+                Notice Period ({noticePeriodAlerts.count}):{' '}
+              </span>
+              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                {noticePeriodAlerts.nearestName}
+                {noticePeriodAlerts.nearestLwd
+                  ? noticePeriodAlerts.nearestDaysLeft <= 0
+                    ? ` · LWD reached (${formatShortDate(noticePeriodAlerts.nearestLwd)})`
+                    : ` · LWD ${formatShortDate(noticePeriodAlerts.nearestLwd)} (${noticePeriodAlerts.nearestDaysLeft}d left)`
+                  : ''}
+              </span>
+            </div>
+          </div>
+          <span className="shrink-0 inline-flex items-center gap-0.5 text-[11px] font-extrabold text-[#1A85FF] dark:text-blue-400">
+            <span>Review</span>
             <ChevronRight className="w-3.5 h-3.5" />
           </span>
         </button>

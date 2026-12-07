@@ -117,6 +117,12 @@ const EMPTY_FORM = (nextCode: string): Omit<Employee, 'adminEmails' | 'clientUpd
   shiftEndTime: '18:30',
   weeklyOff: 'Sunday',
   overtimeRatePerHour: 150,
+  noticePeriodDays: 30,
+  resignationStatus: '',
+  resignationDate: '',
+  lastWorkingDate: '',
+  exitReason: '',
+  noticeBuyoutOrWaived: false,
   bankName: '',
   bankAccountNumber: '',
   bankIfsc: '',
@@ -242,6 +248,14 @@ function formatTenureLabel(joiningDateISO: string, todayISO: string): string {
   const years = Math.floor(totalMonths / 12);
   const remMonths = totalMonths % 12;
   return remMonths > 0 ? `${years}y ${remMonths}m` : `${years} Year${years === 1 ? '' : 's'}`;
+}
+
+function addDaysISO(isoDate: string, days: number): string {
+  if (!isoDate || isoDate.length < 10) return getTodayISO();
+  const [y, m, d] = isoDate.slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return getTodayISO();
+  const dt = new Date(Date.UTC(y, m - 1, d + Math.max(0, Math.round(days))));
+  return dt.toISOString().slice(0, 10);
 }
 
 function isInsideIframe(): boolean {
@@ -400,7 +414,7 @@ export const EmployeesView: React.FC = () => {
   // Directory view states
   const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | EmployeeStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'on_notice' | EmployeeStatus>('all');
   const [departmentFilter, setDepartmentFilter] = useState<string>('all');
   const [showDeptFilter, setShowDeptFilter] = useState(false);
 
@@ -507,6 +521,7 @@ export const EmployeesView: React.FC = () => {
         const hours = matchedTemplate.workingHours || computeShiftDurationHours(start, end) || defaultHours;
         setForm({
           ...EMPTY_FORM(nextCode),
+          noticePeriodDays: settings.defaultNoticePeriodDays ?? 30,
           department: matchedTemplate.department || 'Operations',
           designation: matchedTemplate.designation || '',
           monthlySalary: matchedTemplate.monthlySalary,
@@ -526,6 +541,7 @@ export const EmployeesView: React.FC = () => {
       } else {
         setForm({
           ...EMPTY_FORM(nextCode),
+          noticePeriodDays: settings.defaultNoticePeriodDays ?? 30,
           shiftStartTime: defaultStart,
           shiftEndTime: defaultEnd,
           workingHours: defaultHours,
@@ -543,6 +559,9 @@ export const EmployeesView: React.FC = () => {
   // Live KPI metrics from Firestore/Dexie records
   const stats = useMemo(() => {
     const activeCount = employees.filter((e) => e.status === 'active').length;
+    const onNoticeCount = employees.filter(
+      (e) => e.status === 'active' && e.resignationStatus === 'serving_notice'
+    ).length;
     const inactiveCount = employees.filter((e) => e.status !== 'active').length;
     const deptSet = new Set(
       employees.map((e) => e.department?.trim()).filter((d): d is string => Boolean(d))
@@ -550,6 +569,7 @@ export const EmployeesView: React.FC = () => {
     return {
       total: employees.length,
       activeCount,
+      onNoticeCount,
       inactiveCount,
       departmentCount: deptSet.size,
     };
@@ -567,6 +587,12 @@ export const EmployeesView: React.FC = () => {
     const q = search.trim().toLowerCase();
     return employees.filter((e) => {
       if (statusFilter === 'active' && e.status !== 'active') return false;
+      if (
+        statusFilter === 'on_notice' &&
+        !(e.status === 'active' && e.resignationStatus === 'serving_notice')
+      ) {
+        return false;
+      }
       if (statusFilter === 'inactive' && e.status === 'active') return false;
       if (departmentFilter !== 'all' && e.department !== departmentFilter) return false;
       if (!q) return true;
@@ -830,6 +856,7 @@ export const EmployeesView: React.FC = () => {
     setEditingId(null);
     setForm({
       ...EMPTY_FORM(nextCode),
+      noticePeriodDays: settings.defaultNoticePeriodDays ?? 30,
       shiftStartTime: defaultStart,
       shiftEndTime: defaultEnd,
       workingHours: defaultHours,
@@ -839,7 +866,8 @@ export const EmployeesView: React.FC = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const openEditModal = (emp: Employee) => {
+  const openEditModal = (emp: Employee, initialTab: RegistrationTab = 'personal', presetInactive = false) => {
+    const baseNotice = emp.noticePeriodDays ?? settings.defaultNoticePeriodDays ?? 30;
     setEditingId(emp.id);
     setForm({
       id: emp.id,
@@ -852,7 +880,7 @@ export const EmployeesView: React.FC = () => {
       joiningDate: emp.joiningDate,
       designation: emp.designation,
       department: emp.department,
-      status: emp.status,
+      status: presetInactive ? 'inactive' : emp.status,
       monthlySalary: emp.monthlySalary,
       dailyWage: emp.dailyWage,
       workingHours: emp.workingHours,
@@ -860,6 +888,18 @@ export const EmployeesView: React.FC = () => {
       shiftEndTime: emp.shiftEndTime,
       weeklyOff: emp.weeklyOff,
       overtimeRatePerHour: emp.overtimeRatePerHour,
+      salaryCycleModeOverride: emp.salaryCycleModeOverride || '',
+      salaryCycleDayOverride: emp.salaryCycleDayOverride ?? 0,
+      salaryRevisions: emp.salaryRevisions || [],
+      noticePeriodDays: baseNotice,
+      resignationStatus: presetInactive ? 'left' : emp.resignationStatus || '',
+      resignationDate: emp.resignationDate || (presetInactive ? todayISO : ''),
+      lastWorkingDate: emp.lastWorkingDate || (presetInactive ? todayISO : ''),
+      exitReason: emp.exitReason || '',
+      noticeBuyoutOrWaived: Boolean(emp.noticeBuyoutOrWaived),
+      finalSettlementStatus: emp.finalSettlementStatus || '',
+      finalSettlementAmount: emp.finalSettlementAmount ?? 0,
+      finalSettlementNotes: emp.finalSettlementNotes || '',
       bankName: emp.bankName,
       bankAccountNumber: emp.bankAccountNumber,
       bankIfsc: emp.bankIfsc,
@@ -883,7 +923,7 @@ export const EmployeesView: React.FC = () => {
       emergencyContactPhone: emp.emergencyContactPhone,
       photoUrl: emp.photoUrl,
     });
-    setRegTab('personal');
+    setRegTab(initialTab);
     setModalOpen(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -1061,7 +1101,34 @@ export const EmployeesView: React.FC = () => {
       notify('Please enter or select a Designation in Job & Pay.', 'error');
       return;
     }
+    const isLeavingOrOnNotice =
+      form.status !== 'active' || form.resignationStatus === 'serving_notice';
+    if (isLeavingOrOnNotice && !form.lastWorkingDate?.trim()) {
+      setRegTab('job');
+      notify(
+        'Date of Leaving (Last Working Day) is required when an employee is On Notice, Inactive, Terminated, or Archived.',
+        'error'
+      );
+      return;
+    }
+    if (form.lastWorkingDate && form.joiningDate && form.lastWorkingDate < form.joiningDate) {
+      setRegTab('job');
+      notify('Date of Leaving cannot be earlier than the Joining Date.', 'error');
+      return;
+    }
     const existing = editingId ? employees.find((emp) => emp.id === editingId) : null;
+    const normalizedNoticeDays = Math.min(
+      180,
+      Math.max(0, Math.round(Number(form.noticePeriodDays ?? settings.defaultNoticePeriodDays ?? 30) || 0))
+    );
+    const resolvedResignationStatus: '' | 'serving_notice' | 'left' | 'withdrawn' =
+      form.status !== 'active'
+        ? 'left'
+        : form.resignationStatus === 'serving_notice'
+        ? 'serving_notice'
+        : form.resignationStatus === 'withdrawn'
+        ? 'withdrawn'
+        : '';
     const record: Employee = {
       ...form,
       // Always preserve original document ID & Employee Code when editing
@@ -1070,6 +1137,14 @@ export const EmployeesView: React.FC = () => {
       fullName: form.fullName.trim(),
       email: form.email.trim().toLowerCase(),
       mobile: form.mobile.trim(),
+      noticePeriodDays: normalizedNoticeDays,
+      resignationStatus: resolvedResignationStatus,
+      resignationDate: (form.resignationDate || '').trim().slice(0, 15),
+      lastWorkingDate: isLeavingOrOnNotice
+        ? (form.lastWorkingDate || '').trim().slice(0, 15)
+        : '',
+      exitReason: (form.exitReason || '').trim().slice(0, 200),
+      noticeBuyoutOrWaived: Boolean(form.noticeBuyoutOrWaived),
       upiId: (form.upiId || '').trim().toLowerCase().replace(/\s+/g, '').slice(0, 100),
       preferredPayoutMode: form.preferredPayoutMode || '',
       aadhaarNumber: formatAadhaarInput(form.aadhaarNumber || '').slice(0, 20),
@@ -1098,8 +1173,32 @@ export const EmployeesView: React.FC = () => {
   };
 
   const toggleStatus = async (emp: Employee) => {
-    const nextStatus: EmployeeStatus = emp.status === 'active' ? 'inactive' : 'active';
-    await saveEmployee({ ...emp, status: nextStatus, clientUpdatedAt: Date.now() }, false);
+    if (emp.status === 'active') {
+      if (!emp.lastWorkingDate) {
+        openEditModal(emp, 'job', true);
+        notify('Please enter Date of Leaving (Last Working Day) to mark employee Inactive.', 'info');
+        return;
+      }
+      await saveEmployee(
+        {
+          ...emp,
+          status: 'inactive',
+          resignationStatus: 'left',
+          clientUpdatedAt: Date.now(),
+        },
+        false
+      );
+      return;
+    }
+    await saveEmployee(
+      {
+        ...emp,
+        status: 'active',
+        resignationStatus: '',
+        clientUpdatedAt: Date.now(),
+      },
+      false
+    );
   };
 
   const handleProfilePrimaryPayrollAction = async () => {
@@ -1190,17 +1289,33 @@ export const EmployeesView: React.FC = () => {
     );
   };
 
-  const renderStatusBadge = (status: EmployeeStatus) => (
-    <span
-      className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold capitalize shrink-0 ${
-        status === 'active'
-          ? 'bg-[#DDFCE6] text-[#15803D] dark:bg-emerald-950/70 dark:text-emerald-300'
-          : 'bg-[#FFE4EA] text-[#D92D5C] dark:bg-rose-950/70 dark:text-rose-300'
-      }`}
-    >
-      {status}
-    </span>
-  );
+  const renderStatusBadge = (emp: Employee) => {
+    if (emp.status === 'active' && emp.resignationStatus === 'serving_notice') {
+      const daysLeft = emp.lastWorkingDate ? diffDaysISO(todayISO, emp.lastWorkingDate) : null;
+      const label =
+        daysLeft === null
+          ? 'On Notice'
+          : daysLeft <= 0
+          ? 'On Notice · Due'
+          : `On Notice · ${daysLeft}d`;
+      return (
+        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold shrink-0 bg-[#FFF3CC] text-[#B45309] dark:bg-amber-950/70 dark:text-amber-300">
+          {label}
+        </span>
+      );
+    }
+    return (
+      <span
+        className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold capitalize shrink-0 ${
+          emp.status === 'active'
+            ? 'bg-[#DDFCE6] text-[#15803D] dark:bg-emerald-950/70 dark:text-emerald-300'
+            : 'bg-[#FFE4EA] text-[#D92D5C] dark:bg-rose-950/70 dark:text-rose-300'
+        }`}
+      >
+        {emp.status}
+      </span>
+    );
+  };
 
   // ============================================================================
   // SHARED MODALS (Add/Edit Employee, Quick Shift Edit, Delete Confirmation)
@@ -2140,32 +2255,206 @@ export const EmployeesView: React.FC = () => {
                   </div>
 
                   {/* Employment Status Segmented Control */}
-                  <div>
-                    <label className="block text-xs font-extrabold text-[#1E293B] dark:text-slate-200 mb-1.5">
-                      Employment Status
-                    </label>
-                    <div className="grid grid-cols-3 gap-2">
-                      {(
-                        [
-                          { id: 'active', label: 'Active', activeClass: 'bg-emerald-600 text-white shadow-sm' },
-                          { id: 'inactive', label: 'Inactive', activeClass: 'bg-amber-500 text-white shadow-sm' },
-                          { id: 'terminated', label: 'Terminated', activeClass: 'bg-rose-600 text-white shadow-sm' },
-                        ] as const
-                      ).map((st) => (
-                        <button
-                          key={st.id}
-                          type="button"
-                          onClick={() => setForm({ ...form, status: st.id })}
-                          className={`min-h-[42px] rounded-xl text-xs font-extrabold border transition ${
-                            form.status === st.id
-                              ? `${st.activeClass} border-transparent`
-                              : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
-                          }`}
-                        >
-                          {st.label}
-                        </button>
-                      ))}
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-extrabold text-[#1E293B] dark:text-slate-200 mb-1.5">
+                        Employment Status
+                      </label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(
+                          [
+                            { id: 'active', label: 'Active', activeClass: 'bg-emerald-600 text-white shadow-sm' },
+                            { id: 'inactive', label: 'Inactive / Left', activeClass: 'bg-amber-500 text-white shadow-sm' },
+                            { id: 'terminated', label: 'Terminated', activeClass: 'bg-rose-600 text-white shadow-sm' },
+                          ] as const
+                        ).map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => {
+                              if (st.id === 'active') {
+                                setForm({
+                                  ...form,
+                                  status: 'active',
+                                  resignationStatus:
+                                    form.resignationStatus === 'serving_notice' ? 'serving_notice' : '',
+                                });
+                              } else {
+                                setForm({
+                                  ...form,
+                                  status: st.id,
+                                  resignationStatus: 'left',
+                                  lastWorkingDate: form.lastWorkingDate || todayISO,
+                                  resignationDate: form.resignationDate || todayISO,
+                                });
+                              }
+                            }}
+                            className={`min-h-[42px] rounded-xl text-xs font-extrabold border transition ${
+                              form.status === st.id
+                                ? `${st.activeClass} border-transparent`
+                                : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
+
+                    {/* Notice Period Policy Field */}
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <label className="text-xs font-extrabold text-[#1E293B] dark:text-slate-200">
+                          Notice Period Policy (Days)
+                        </label>
+                        <span className="text-[10px] font-semibold text-slate-400">
+                          Default: {settings.defaultNoticePeriodDays ?? 30}d
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {[15, 30, 45, 60, 90].map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            onClick={() => {
+                              const nextLwd =
+                                form.resignationStatus === 'serving_notice' && form.resignationDate
+                                  ? addDaysISO(form.resignationDate, d)
+                                  : form.lastWorkingDate;
+                              setForm({
+                                ...form,
+                                noticePeriodDays: d,
+                                lastWorkingDate: nextLwd,
+                              });
+                            }}
+                            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition ${
+                              (form.noticePeriodDays ?? settings.defaultNoticePeriodDays ?? 30) === d
+                                ? 'bg-[#0062E6] text-white border-transparent shadow-xs'
+                                : 'bg-[#F8FAFD] dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-[#DDE7F6] dark:border-slate-700'
+                            }`}
+                          >
+                            {d === 30 ? '30d (1 Mo)' : d === 60 ? '60d (2 Mo)' : `${d}d`}
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min={0}
+                          max={180}
+                          value={form.noticePeriodDays ?? settings.defaultNoticePeriodDays ?? 30}
+                          onChange={(e) => {
+                            const d = Math.min(180, Math.max(0, Number(e.target.value) || 0));
+                            const nextLwd =
+                              form.resignationStatus === 'serving_notice' && form.resignationDate
+                                ? addDaysISO(form.resignationDate, d)
+                                : form.lastWorkingDate;
+                            setForm({
+                              ...form,
+                              noticePeriodDays: d,
+                              lastWorkingDate: nextLwd,
+                            });
+                          }}
+                          className="w-16 px-2.5 py-1.5 rounded-xl text-xs font-mono font-bold text-center border border-[#D4E3F8] dark:border-slate-700 bg-[#F5F9FF] dark:bg-slate-800 text-slate-900 dark:text-white outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Serving Notice Toggle (when Active) */}
+                    {form.status === 'active' && (
+                      <label className="flex items-center justify-between gap-2 p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/70 cursor-pointer">
+                        <div>
+                          <div className="text-xs font-extrabold text-amber-950 dark:text-amber-200">
+                            Employee Serving Resignation Notice Period?
+                          </div>
+                          <div className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+                            Keeps employee Active for attendance &amp; payroll until Date of Leaving.
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={form.resignationStatus === 'serving_notice'}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            const rDate = form.resignationDate || todayISO;
+                            const nDays =
+                              form.noticePeriodDays ?? settings.defaultNoticePeriodDays ?? 30;
+                            setForm({
+                              ...form,
+                              resignationStatus: checked ? 'serving_notice' : '',
+                              resignationDate: checked ? rDate : '',
+                              lastWorkingDate: checked ? addDaysISO(rDate, nDays) : '',
+                            });
+                          }}
+                          className="w-4 h-4 accent-amber-600 rounded shrink-0"
+                        />
+                      </label>
+                    )}
+
+                    {/* Mandatory Date of Leaving & Resignation Box (when Inactive/Terminated/Archived OR Serving Notice) */}
+                    {(form.status !== 'active' || form.resignationStatus === 'serving_notice') && (
+                      <div
+                        className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                          form.status !== 'active'
+                            ? 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800'
+                            : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800'
+                        }`}
+                      >
+                        <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                          {form.status !== 'active'
+                            ? 'Date of Leaving & Exit Details'
+                            : 'Notice Period Schedule'}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
+                              Resignation Date
+                            </label>
+                            <input
+                              type="date"
+                              value={form.resignationDate || ''}
+                              onChange={(e) => {
+                                const nextR = e.target.value;
+                                const nDays =
+                                  form.noticePeriodDays ?? settings.defaultNoticePeriodDays ?? 30;
+                                setForm({
+                                  ...form,
+                                  resignationDate: nextR,
+                                  lastWorkingDate:
+                                    form.resignationStatus === 'serving_notice' && nextR
+                                      ? addDaysISO(nextR, nDays)
+                                      : form.lastWorkingDate,
+                                });
+                              }}
+                              className="w-full px-3 py-2 min-h-[42px] text-xs font-mono font-semibold border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-extrabold text-rose-700 dark:text-rose-300 mb-1">
+                              Date of Leaving (Last Working Day) <span className="text-rose-500">*</span>
+                            </label>
+                            <input
+                              type="date"
+                              required
+                              value={form.lastWorkingDate || ''}
+                              onChange={(e) => setForm({ ...form, lastWorkingDate: e.target.value })}
+                              className="w-full px-3 py-2 min-h-[42px] text-xs font-mono font-bold border border-rose-300 dark:border-rose-700 rounded-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">
+                            Exit / Resignation Reason <span className="font-normal text-slate-400">· Optional</span>
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={200}
+                            value={form.exitReason || ''}
+                            onChange={(e) => setForm({ ...form, exitReason: e.target.value })}
+                            placeholder="e.g. Better opportunity, Relocation, Personal..."
+                            className="w-full px-3 py-2 min-h-[40px] text-xs border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -3491,9 +3780,21 @@ export const EmployeesView: React.FC = () => {
                   {tenure ? ` (${tenure})` : ''}
                 </span>
               </div>
+              {selectedProfile.status === 'active' &&
+                selectedProfile.resignationStatus === 'serving_notice' &&
+                selectedProfile.lastWorkingDate && (
+                  <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300 mt-0.5">
+                    Notice Period · LWD: {formatShortDate(selectedProfile.lastWorkingDate)}
+                  </div>
+                )}
+              {selectedProfile.status !== 'active' && selectedProfile.lastWorkingDate && (
+                <div className="text-[11px] font-bold text-rose-600 dark:text-rose-400 mt-0.5">
+                  Left: {formatShortDate(selectedProfile.lastWorkingDate)}
+                </div>
+              )}
             </div>
           </div>
-          <div className="self-start">{renderStatusBadge(selectedProfile.status)}</div>
+          <div className="self-start">{renderStatusBadge(selectedProfile)}</div>
         </div>
 
         {/* 4 Pastel Quick Module Tiles (Attendance | Payroll | Pay Advance | Documents) */}
@@ -4458,6 +4759,28 @@ export const EmployeesView: React.FC = () => {
                 <div className="text-[11px] text-slate-500">Weekly Off</div>
                 <div className="font-bold text-slate-900 dark:text-white mt-0.5">
                   {selectedProfile.weeklyOff}
+                </div>
+              </div>
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70">
+                <div className="text-[11px] text-slate-500">Notice Period Policy</div>
+                <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5">
+                  {selectedProfile.noticePeriodDays ?? settings.defaultNoticePeriodDays ?? 30} Days
+                </div>
+              </div>
+              <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70">
+                <div className="text-[11px] text-slate-500">Date of Leaving (LWD)</div>
+                <div
+                  className={`font-mono font-bold mt-0.5 ${
+                    selectedProfile.lastWorkingDate
+                      ? selectedProfile.status === 'active'
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-rose-700 dark:text-rose-300'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {selectedProfile.lastWorkingDate
+                    ? formatDateDDMMYYYY(selectedProfile.lastWorkingDate)
+                    : 'Active'}
                 </div>
               </div>
               <div className="col-span-2 p-3.5 rounded-2xl bg-[#E8F3FF] dark:bg-blue-950/50 border border-sky-200/70 dark:border-sky-800">
@@ -5481,10 +5804,13 @@ export const EmployeesView: React.FC = () => {
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {(
             [
-              { id: 'all', label: `All (${stats.total})` },
-              { id: 'active', label: `Active (${stats.activeCount})` },
-              { id: 'inactive', label: `Inactive (${stats.inactiveCount})` },
-            ] as const
+              { id: 'all' as const, label: `All (${stats.total})` },
+              { id: 'active' as const, label: `Active (${stats.activeCount})` },
+              ...(stats.onNoticeCount > 0
+                ? [{ id: 'on_notice' as const, label: `On Notice (${stats.onNoticeCount})` }]
+                : []),
+              { id: 'inactive' as const, label: `Inactive (${stats.inactiveCount})` },
+            ]
           ).map((pill) => {
             const active = statusFilter === pill.id;
             return (
@@ -5494,7 +5820,11 @@ export const EmployeesView: React.FC = () => {
                 onClick={() => setStatusFilter(pill.id)}
                 className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
                   active
-                    ? 'bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white shadow-xs'
+                    ? pill.id === 'on_notice'
+                      ? 'bg-amber-500 text-white shadow-xs'
+                      : 'bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white shadow-xs'
+                    : pill.id === 'on_notice'
+                    ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
                     : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800'
                 }`}
               >
@@ -5603,11 +5933,23 @@ export const EmployeesView: React.FC = () => {
                     <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
                       {emp.employeeCode} · {emp.designation || emp.department}
                     </div>
+                    {emp.status === 'active' &&
+                      emp.resignationStatus === 'serving_notice' &&
+                      emp.lastWorkingDate && (
+                        <div className="text-[10px] font-bold text-amber-700 dark:text-amber-300 truncate">
+                          LWD: {formatDateDDMMYYYY(emp.lastWorkingDate)}
+                        </div>
+                      )}
+                    {emp.status !== 'active' && emp.lastWorkingDate && (
+                      <div className="text-[10px] font-bold text-rose-600 dark:text-rose-400 truncate">
+                        Left: {formatDateDDMMYYYY(emp.lastWorkingDate)}
+                      </div>
+                    )}
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {renderStatusBadge(emp.status)}
+                  {renderStatusBadge(emp)}
                   <ChevronRight className="w-4 h-4 text-slate-400" />
                 </div>
               </div>

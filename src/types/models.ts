@@ -176,6 +176,7 @@ export interface BusinessSettings {
   esiWageCeiling?: number;
   notificationPrefs?: NotificationPreferences;
   employeePermissions?: EmployeePermissionConfig;
+  defaultNoticePeriodDays?: number;
   payrollCycleDay: number;
   currency: string;
   dateFormat: string;
@@ -246,6 +247,10 @@ export interface Employee {
   salaryRevisions?: SalaryRevisionEntry[];
   resignationDate?: string;
   lastWorkingDate?: string;
+  noticePeriodDays?: number;
+  resignationStatus?: '' | 'serving_notice' | 'left' | 'withdrawn';
+  exitReason?: string;
+  noticeBuyoutOrWaived?: boolean;
   finalSettlementStatus?: '' | 'pending' | 'settled';
   finalSettlementAmount?: number;
   finalSettlementNotes?: string;

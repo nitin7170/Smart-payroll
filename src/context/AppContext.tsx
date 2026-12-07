@@ -35,6 +35,7 @@ import { getDefaultBusinessSettings } from '../utils/seedData';
 import {
   buildAdvanceSettlementUpdates,
   recalculatePayrollStatement,
+  reconcileAdvancesAgainstPaidPayrolls,
   reconcileDuplicateAdvanceDeductions,
 } from '../services/payrollService';
 import {
@@ -128,6 +129,7 @@ const SESSION_CACHE_KEY = 'jain_payroll_offline_session_v1';
 const DEMO_PURGED_KEY = 'jain_demo_data_purged_v1';
 const PRORATA_DRAFT_RECALC_KEY = 'jain_attendance_prorata_recalc_v2';
 const ADVANCE_DEDUP_RECALC_KEY = 'jain_payroll_advance_dedup_v1';
+const ADVANCE_LEDGER_HEAL_KEY = 'jain_advance_ledger_heal_v1';
 const THEME_STORAGE_KEY = 'jain_payroll_theme_v1';
 const DISMISSED_RECOVERY_KEY = 'jain_dismissed_recovery_ids_v1';
 
@@ -233,6 +235,12 @@ interface AppContextValue {
   }) => Promise<ReversePaymentOutcome>;
   saveAdvance: (advance: SalaryAdvance, isNew?: boolean) => Promise<void>;
   deleteAdvance: (advanceId: string) => Promise<void>;
+  reopenPeriodAdvances: (
+    employeeId: string,
+    cycleStart: string,
+    cycleEnd: string,
+    targetPayrollId?: string
+  ) => Promise<{ reopenedCount: number; reopenedAmount: number; updatedPayroll?: PayrollRecord }>;
   saveWorkTask: (task: DailyWorkTask, isNew?: boolean) => Promise<void>;
   deleteWorkTask: (taskId: string) => Promise<void>;
   saveOvertimeEntry: (entry: OvertimeEntry, isNew?: boolean) => Promise<void>;
@@ -809,6 +817,98 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           safeStorageSet(ADVANCE_DEDUP_RECALC_KEY, '1');
         }
 
+        // One-time healing migration: restore any advances left falsely Settled after an
+        // earlier paid payroll was deleted/reversed, and refresh affected draft statements.
+        if (
+          safeStorageGet(ADVANCE_LEDGER_HEAL_KEY) !== '1' &&
+          (profile.role === 'SUPER_ADMIN' || profile.role === 'ACCOUNTS_ADMIN')
+        ) {
+          const [allAdvances, allPayrolls, allEmps, allAtt, allLeaves, cfg, allAdmins] =
+            await Promise.all([
+              localDb.advances.toArray(),
+              localDb.payrolls.toArray(),
+              localDb.employees.toArray(),
+              localDb.attendance.toArray(),
+              localDb.leaves.toArray(),
+              localDb.settings.get('business_config'),
+              localDb.admins.toArray(),
+            ]);
+          const healedAdvances = reconcileAdvancesAgainstPaidPayrolls({
+            advances: allAdvances,
+            payrolls: allPayrolls,
+          });
+          if (healedAdvances.length > 0) {
+            const adminList = Array.from(
+              new Set([
+                BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
+                ...allAdmins.filter((a) => a.active).map((a) => a.email.toLowerCase()),
+                profile.email.toLowerCase(),
+              ])
+            );
+            const advMap = new Map(allAdvances.map((a) => [a.id, a]));
+            const affectedEmpIds = new Set<string>();
+            for (const nextAdv of healedAdvances) {
+              const prevAdv = advMap.get(nextAdv.id);
+              const stamped: SalaryAdvance = {
+                ...nextAdv,
+                adminEmails: prevAdv?.adminEmails?.length ? prevAdv.adminEmails : adminList,
+              };
+              await saveLocalAndQueue(
+                'advances',
+                stamped.id,
+                stamped as unknown as Record<string, unknown>,
+                prevAdv?.clientUpdatedAt || 0
+              );
+              advMap.set(stamped.id, stamped);
+              affectedEmpIds.add(stamped.employeeId);
+            }
+
+            const updatedAllAdvances = Array.from(advMap.values());
+            const activeCfg = cfg || getDefaultBusinessSettings(adminList);
+            const empMap = new Map(allEmps.map((e) => [e.id, e]));
+            const workingPayrolls = [...allPayrolls];
+            const editableDrafts = allPayrolls
+              .filter(
+                (p) =>
+                  affectedEmpIds.has(p.employeeId) &&
+                  (p.status === 'draft' || p.status === 'under_review')
+              )
+              .sort((a, b) =>
+                (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
+              );
+
+            for (const draft of editableDrafts) {
+              const emp = empMap.get(draft.employeeId);
+              if (!emp) continue;
+              const { record: fresh } = recalculatePayrollStatement({
+                existingRecord: draft,
+                employee: emp,
+                attendanceRecords: allAtt,
+                approvedLeaves: allLeaves,
+                activeAdvances: updatedAllAdvances,
+                existingPayrolls: workingPayrolls,
+                settings: activeCfg,
+                preserveAdvanceOverride: false,
+                adminEmails: draft.adminEmails?.length ? draft.adminEmails : adminList,
+              });
+              const idx = workingPayrolls.findIndex((p) => p.id === fresh.id);
+              if (idx >= 0) workingPayrolls[idx] = fresh;
+              if (
+                fresh.advanceRecovery !== draft.advanceRecovery ||
+                fresh.netSalary !== draft.netSalary
+              ) {
+                await saveLocalAndQueue(
+                  'payrolls',
+                  fresh.id,
+                  fresh as unknown as Record<string, unknown>,
+                  draft.clientUpdatedAt || 0
+                );
+              }
+            }
+          }
+          safeStorageSet(ADVANCE_LEDGER_HEAL_KEY, '1');
+        }
+
         await refreshFromLocal();
         if (navigator.onLine) {
           const pendingAfterBoot = await localDb.syncQueue.count();
@@ -1010,6 +1110,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       return updatedCount;
+    },
+    [getAdminEmailsList, role]
+  );
+
+  // Reconciles SalaryAdvance settled/active balances against remaining PAID payrolls whenever
+  // a payroll is deleted, cleared, or reversed so orphaned "Settled" advances are restored automatically.
+  const reconcileAdvancesForEmployees = useCallback(
+    async (employeeIds?: string[]): Promise<number> => {
+      if (role === 'EMPLOYEE') return 0;
+      const [allAdvances, allPayrolls] = await Promise.all([
+        localDb.advances.toArray(),
+        localDb.payrolls.toArray(),
+      ]);
+      const changedAdvances = reconcileAdvancesAgainstPaidPayrolls({
+        employeeIds,
+        advances: allAdvances,
+        payrolls: allPayrolls,
+      });
+      if (changedAdvances.length === 0) return 0;
+
+      const adminList = getAdminEmailsList();
+      const prevMap = new Map(allAdvances.map((a) => [a.id, a]));
+      for (const updatedAdv of changedAdvances) {
+        const prevAdv = prevMap.get(updatedAdv.id);
+        await saveLocalAndQueue(
+          'advances',
+          updatedAdv.id,
+          {
+            ...updatedAdv,
+            adminEmails: prevAdv?.adminEmails?.length ? prevAdv.adminEmails : adminList,
+          } as unknown as Record<string, unknown>,
+          prevAdv?.clientUpdatedAt || 0
+        );
+      }
+      return changedAdvances.length;
     },
     [getAdminEmailsList, role]
   );
@@ -1225,13 +1360,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         `Deleted payroll statement for ${existing?.employeeName || payrollId} (${existing?.payrollStartDate || existing?.month || ''})`
       );
       if (existing?.employeeId) {
+        await reconcileAdvancesForEmployees([existing.employeeId]);
         await refreshDraftPayrollsForEmployees([existing.employeeId]);
       }
       await refreshFromLocal();
       notify('Payroll statement deleted.', 'info');
       if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
     },
-    [isOnline, logAction, notify, refreshDraftPayrollsForEmployees, refreshFromLocal]
+    [isOnline, logAction, notify, reconcileAdvancesForEmployees, refreshDraftPayrollsForEmployees, refreshFromLocal]
   );
 
   const clearSelectedPayrollEntries = useCallback(
@@ -1242,6 +1378,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const res = await clearSelectedPayrollRecords(true, options);
       if (res.affectedEmployeeIds.length > 0) {
+        await reconcileAdvancesForEmployees(res.affectedEmployeeIds);
         await refreshDraftPayrollsForEmployees(res.affectedEmployeeIds);
       }
       const parts: string[] = [];
@@ -1277,7 +1414,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         cloudFailed: res.cloudFailed,
       };
     },
-    [isOnline, logAction, notify, refreshDraftPayrollsForEmployees, refreshFromLocal, role]
+    [isOnline, logAction, notify, reconcileAdvancesForEmployees, refreshDraftPayrollsForEmployees, refreshFromLocal, role]
   );
 
   const recordSalaryPayment = useCallback(
@@ -1469,6 +1606,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         parentPayroll.clientUpdatedAt || 0
       );
 
+      if (parentPayroll.status === 'paid' && outcome.updatedPayroll.status !== 'paid') {
+        await reconcileAdvancesForEmployees([parentPayroll.employeeId]);
+        await refreshDraftPayrollsForEmployees([parentPayroll.employeeId]);
+      }
+
       await logAction(
         'REVERSE_SALARY_PAYMENT',
         'salaryPayments',
@@ -1481,7 +1623,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
       return outcome;
     },
-    [can, currentUserProfile, getAdminEmailsList, isOnline, logAction, notify, refreshFromLocal]
+    [can, currentUserProfile, getAdminEmailsList, isOnline, logAction, notify, reconcileAdvancesForEmployees, refreshDraftPayrollsForEmployees, refreshFromLocal]
   );
 
   const saveAdvance = useCallback(
@@ -1536,6 +1678,150 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
     },
     [can, isOnline, logAction, notify, refreshDraftPayrollsForEmployees, refreshFromLocal]
+  );
+
+  // Explicitly reopens advances dated within a salary period that were prematurely marked Settled
+  // (e.g. from an earlier un-scoped settlement or deleted run), preserving any manual cash/UPI repayments,
+  // and immediately recalculates the target payroll statement so those advances are adjusted cleanly.
+  const reopenPeriodAdvances = useCallback(
+    async (
+      employeeId: string,
+      cycleStart: string,
+      cycleEnd: string,
+      targetPayrollId?: string
+    ): Promise<{ reopenedCount: number; reopenedAmount: number; updatedPayroll?: PayrollRecord }> => {
+      if (!can('manage_payroll') && !can('manage_advances')) {
+        notify('Only authorized administrators can reopen salary advances.', 'error');
+        return { reopenedCount: 0, reopenedAmount: 0 };
+      }
+
+      const [allAdvances, allPayrolls, allPayments, emp, allAttendance, allLeaves, storedSettings] =
+        await Promise.all([
+          localDb.advances.toArray(),
+          localDb.payrolls.toArray(),
+          localDb.salaryPayments.toArray(),
+          localDb.employees.get(employeeId),
+          localDb.attendance.toArray(),
+          localDb.leaves.toArray(),
+          localDb.settings.get('business_config'),
+        ]);
+
+      const adminList = getAdminEmailsList();
+      const now = Date.now();
+      const periodAdvances = allAdvances.filter(
+        (a) =>
+          a.employeeId === employeeId &&
+          a.approvalStatus !== 'rejected' &&
+          a.advanceDate >= cycleStart &&
+          a.advanceDate <= cycleEnd
+      );
+
+      let reopenedCount = 0;
+      let reopenedAmount = 0;
+      const updatedAdvanceMap = new Map(allAdvances.map((a) => [a.id, a]));
+
+      for (const adv of periodAdvances) {
+        const manualEntries = (adv.repaymentHistory || []).filter(
+          (entry) => entry.mode !== 'payroll_deduction'
+        );
+        const manualSum =
+          Math.round(manualEntries.reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0) * 100) /
+          100;
+        const targetRecovered = Math.min(adv.amount, manualSum);
+        const targetOutstanding = Math.max(0, Math.round((adv.amount - targetRecovered) * 100) / 100);
+        const delta = Math.round((targetOutstanding - adv.outstandingBalance) * 100) / 100;
+
+        if (delta > 0.005 || (targetOutstanding > 0 && adv.status !== 'active')) {
+          const reopenedAdv: SalaryAdvance = {
+            ...adv,
+            recoveredAmount: targetRecovered,
+            outstandingBalance: targetOutstanding,
+            status: targetOutstanding > 0 ? 'active' : 'settled',
+            repaymentHistory: manualEntries,
+            adminEmails: adv.adminEmails?.length ? adv.adminEmails : adminList,
+            clientUpdatedAt: now,
+          };
+          await saveLocalAndQueue(
+            'advances',
+            reopenedAdv.id,
+            reopenedAdv as unknown as Record<string, unknown>,
+            adv.clientUpdatedAt || 0
+          );
+          updatedAdvanceMap.set(reopenedAdv.id, reopenedAdv);
+          reopenedCount++;
+          reopenedAmount = Math.round((reopenedAmount + Math.max(0, delta)) * 100) / 100;
+        }
+      }
+
+      let updatedPayroll: PayrollRecord | undefined;
+      if (targetPayrollId && emp) {
+        const targetPayroll = allPayrolls.find((p) => p.id === targetPayrollId);
+        if (targetPayroll) {
+          const hasActivePayments = allPayments.some(
+            (pm) => pm.payrollId === targetPayroll.id && pm.status !== 'reversed' && pm.amountPaid > 0
+          );
+          if (
+            targetPayroll.status === 'draft' ||
+            targetPayroll.status === 'under_review' ||
+            ((targetPayroll.status === 'approved' || targetPayroll.status === 'payment_pending') &&
+              !hasActivePayments)
+          ) {
+            const activeSettings = storedSettings || getDefaultBusinessSettings(adminList);
+            const { record: fresh } = recalculatePayrollStatement({
+              existingRecord: {
+                ...targetPayroll,
+                status:
+                  targetPayroll.status === 'approved' || targetPayroll.status === 'payment_pending'
+                    ? 'draft'
+                    : targetPayroll.status,
+              },
+              employee: emp,
+              attendanceRecords: allAttendance,
+              approvedLeaves: allLeaves,
+              activeAdvances: Array.from(updatedAdvanceMap.values()),
+              existingPayrolls: allPayrolls,
+              settings: activeSettings,
+              preserveAdvanceOverride: false,
+              adminEmails: targetPayroll.adminEmails?.length ? targetPayroll.adminEmails : adminList,
+            });
+            await saveLocalAndQueue(
+              'payrolls',
+              fresh.id,
+              fresh as unknown as Record<string, unknown>,
+              targetPayroll.clientUpdatedAt || 0
+            );
+            updatedPayroll = fresh;
+          }
+        }
+      }
+
+      if (reopenedCount > 0) {
+        await logAction(
+          'UPDATE_ADVANCE',
+          'advances',
+          `reopen_${employeeId}_${cycleStart}_${cycleEnd}`,
+          `Reopened ${reopenedCount} salary advance(s) totalling INR ${reopenedAmount} for ${emp?.fullName || employeeId} (${cycleStart} to ${cycleEnd})`
+        );
+        await refreshDraftPayrollsForEmployees(
+          [employeeId],
+          undefined,
+          updatedPayroll ? [updatedPayroll.id] : []
+        );
+      }
+
+      await refreshFromLocal();
+      if (reopenedCount > 0) {
+        notify(
+          `Reopened ${reopenedCount} period advance${reopenedCount === 1 ? '' : 's'} (₹${reopenedAmount.toLocaleString('en-IN')}) and updated payroll recovery.`,
+          'success'
+        );
+      } else {
+        notify('No settled advances in this period needed reopening.', 'info');
+      }
+      if (isOnline) void flushSyncQueue().then(() => refreshFromLocal());
+      return { reopenedCount, reopenedAmount, updatedPayroll };
+    },
+    [can, getAdminEmailsList, isOnline, logAction, notify, refreshDraftPayrollsForEmployees, refreshFromLocal]
   );
 
   const saveWorkTask = useCallback(
@@ -2039,6 +2325,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       reverseSalaryPayment,
       saveAdvance,
       deleteAdvance,
+      reopenPeriodAdvances,
       saveWorkTask,
       deleteWorkTask,
       saveOvertimeEntry,
@@ -2120,6 +2407,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       reverseSalaryPayment,
       saveAdvance,
       deleteAdvance,
+      reopenPeriodAdvances,
       saveWorkTask,
       deleteWorkTask,
       saveOvertimeEntry,
