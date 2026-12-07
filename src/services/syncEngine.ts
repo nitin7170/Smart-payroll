@@ -3,10 +3,12 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   where,
 } from 'firebase/firestore';
 import {
@@ -156,7 +158,10 @@ export function sanitizeEmployeeRecord(
   }
   if (Array.isArray(raw.salaryRevisions)) {
     sanitized.salaryRevisions = raw.salaryRevisions
-      .filter((entry): entry is SalaryRevisionEntry => Boolean(entry && typeof entry === 'object'))
+      .filter(
+        (entry): entry is SalaryRevisionEntry =>
+          Boolean(entry && typeof entry === 'object' && !Array.isArray(entry))
+      )
       .slice(-25);
   }
   if (raw.resignationDate !== undefined) {
@@ -408,17 +413,20 @@ async function runFlushPass(): Promise<SyncRunResult> {
         continue;
       }
 
-      // Check existing remote doc to prevent silent overwrite of newer cloud records
+      // Check authoritative remote doc on server to prevent silent overwrite and preserve exact createdAt Timestamp
       let remoteSnap = null;
       try {
-        remoteSnap = await getDoc(docRef);
+        remoteSnap = await getDocFromServer(docRef);
       } catch (readErr) {
         const errCode = (readErr as { code?: string })?.code || '';
-        // If network is temporarily unavailable, retry later instead of treating as a new doc
         if (errCode === 'unavailable' || errCode === 'deadline-exceeded') {
           throw readErr;
         }
-        remoteSnap = null;
+        try {
+          remoteSnap = await getDoc(docRef);
+        } catch {
+          remoteSnap = null;
+        }
       }
 
       const rawPayload = stripFirestoreMeta(item.payload);
@@ -451,9 +459,10 @@ async function runFlushPass(): Promise<SyncRunResult> {
           continue;
         }
 
-        // Preserve immutable createdAt from remote if present
+        // Preserve immutable createdAt ONLY when remote holds a real Firestore Timestamp
         if (item.collection !== 'settings' && item.collection !== 'auditLogs') {
-          payload.createdAt = remoteData.createdAt || serverTimestamp();
+          payload.createdAt =
+            remoteData.createdAt instanceof Timestamp ? remoteData.createdAt : serverTimestamp();
         }
       } else {
         if (item.collection !== 'settings') {

@@ -913,8 +913,7 @@ service cloud.firestore {
         hasRole(['SUPER_ADMIN', 'HR_ADMIN']);
       allow update: if isVerified() && isValidId(employeeId) && isValidEmployee(incoming()) &&
         incoming().id == employeeId &&
-        (!('id' in existing()) || incoming().id == existing().id) &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isSuperAdmin() ||
