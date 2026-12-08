@@ -38,6 +38,8 @@ import { UpiPayPanel } from './UpiPayPanel';
 interface SalaryPaymentModalProps {
   payroll: PayrollRecord;
   employee: Employee | undefined;
+  previousMonthBalance?: number;
+  suggestedPayableAmount?: number;
   onClose: () => void;
   onPaymentRecorded?: (payment: SalaryPayment, updatedPayroll: PayrollRecord) => void;
 }
@@ -58,6 +60,8 @@ const METHOD_OPTIONS: Array<{
 export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
   payroll,
   employee,
+  previousMonthBalance = 0,
+  suggestedPayableAmount,
   onClose,
   onPaymentRecorded,
 }) => {
@@ -68,6 +72,12 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
     [payroll, salaryPayments]
   );
 
+  const hasPreviousCarry = Math.abs(previousMonthBalance) >= 0.5;
+  const effectiveDue =
+    suggestedPayableAmount !== undefined
+      ? Math.max(0, Math.round(suggestedPayableAmount * 100) / 100)
+      : summary.remainingBalance;
+
   // Unique idempotency key per modal session so double-clicks or offline retries never duplicate
   const [idempotencyKey] = useState(
     () => `IDEM_${payroll.id}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
@@ -75,7 +85,13 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
 
   const [step, setStep] = useState<'form' | 'confirm' | 'receipt'>('form');
   const [amountInput, setAmountInput] = useState<string>(() =>
-    String(summary.remainingBalance > 0 ? summary.remainingBalance : Math.max(0, payroll.netSalary))
+    String(
+      suggestedPayableAmount !== undefined
+        ? Math.max(0, Math.round(suggestedPayableAmount * 100) / 100)
+        : summary.remainingBalance > 0
+          ? summary.remainingBalance
+          : Math.max(0, payroll.netSalary)
+    )
   );
   const [paymentDate, setPaymentDate] = useState<string>(() => getTodayISO());
   const [paymentMethod, setPaymentMethod] = useState<ActivePaymentMethod>('upi');
@@ -89,14 +105,14 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
   const parsedAmount = Math.round((Number(amountInput) || 0) * 100) / 100;
   const remainingAfterThis = Math.max(
     0,
-    Math.round((summary.remainingBalance - parsedAmount) * 100) / 100
+    Math.round((effectiveDue - parsedAmount) * 100) / 100
   );
   const extraPaidThisTime = Math.max(
     0,
-    Math.round((parsedAmount - summary.remainingBalance) * 100) / 100
+    Math.round((parsedAmount - effectiveDue) * 100) / 100
   );
   const isPartialInstallment =
-    summary.approvedAmount > 0 && parsedAmount > 0 && remainingAfterThis > 0.005;
+    effectiveDue > 0 && parsedAmount > 0 && remainingAfterThis > 0.005;
   const isExtraOverpayment = extraPaidThisTime > 0.005;
 
   const handleProceedToConfirm = (e: React.FormEvent) => {
@@ -108,7 +124,7 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
       return;
     }
 
-    if (summary.approvedAmount > 0) {
+    if (effectiveDue > 0) {
       if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
         setFormError('Payment amount must be greater than ₹0.');
         return;
@@ -267,13 +283,23 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
                 </div>
                 <div className="rounded-xl bg-[#E6F3FF] dark:bg-blue-950/60 p-2">
                   <div className="text-[10px] font-bold text-[#0052CC] dark:text-sky-300">
-                    Remaining Due
+                    {hasPreviousCarry ? 'Total Payable' : 'Remaining Due'}
                   </div>
                   <div className="font-display tabular-nums text-sm font-extrabold text-[#0052CC] dark:text-white">
-                    {formatINR(summary.remainingBalance)}
+                    {formatINR(effectiveDue)}
                   </div>
                 </div>
               </div>
+              {hasPreviousCarry && (
+                <div className="rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/70 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
+                  <span>Includes previous month balance</span>
+                  <span className="font-mono font-extrabold">
+                    {previousMonthBalance > 0
+                      ? `+${formatINR(previousMonthBalance)}`
+                      : `−${formatINR(Math.abs(previousMonthBalance))}`}
+                  </span>
+                </div>
+              )}
             </div>
 
             {formError && (
@@ -289,13 +315,13 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
                 <label className="font-bold text-slate-700 dark:text-slate-200">
                   Payment Amount (₹) *
                 </label>
-                {summary.remainingBalance > 0 && parsedAmount !== summary.remainingBalance && (
+                {effectiveDue > 0 && parsedAmount !== effectiveDue && (
                   <button
                     type="button"
-                    onClick={() => setAmountInput(String(summary.remainingBalance))}
+                    onClick={() => setAmountInput(String(effectiveDue))}
                     className="text-[11px] font-bold text-[#0062E6] dark:text-sky-400 hover:underline"
                   >
-                    Fill Full ({formatINR(summary.remainingBalance)})
+                    Fill Full ({formatINR(effectiveDue)})
                   </button>
                 )}
               </div>
@@ -306,7 +332,7 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
                 <input
                   type="number"
                   required
-                  min={summary.approvedAmount > 0 ? 0.01 : 0}
+                  min={effectiveDue > 0 ? 0.01 : 0}
                   step="any"
                   value={amountInput}
                   onChange={(e) => setAmountInput(e.target.value)}

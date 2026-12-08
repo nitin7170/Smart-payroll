@@ -504,7 +504,11 @@ export function buildPaymentWhatsAppText(params: {
 export function computePayrollDashboardTotals(params: {
   payrolls: PayrollRecord[];
   payments: SalaryPayment[];
-  currentCyclePreviewAmounts: Array<{ payroll: PayrollRecord | null; previewNetSalary: number }>;
+  currentCyclePreviewAmounts: Array<{
+    payroll: PayrollRecord | null;
+    previewNetSalary: number;
+    effectivePayable?: number;
+  }>;
 }): {
   totalPayroll: number;
   pendingSalary: number;
@@ -520,13 +524,22 @@ export function computePayrollDashboardTotals(params: {
 
   const totalPayroll = round2(
     currentCyclePreviewAmounts.reduce(
-      (sum, row) => sum + (row.payroll ? row.payroll.netSalary : row.previewNetSalary),
+      (sum, row) =>
+        sum +
+        (row.effectivePayable !== undefined
+          ? row.effectivePayable
+          : row.payroll
+            ? row.payroll.netSalary
+            : row.previewNetSalary),
       0
     )
   );
 
-  let pendingSalary = 0;
-  let approvedSalary = 0;
+  // Aggregate signed unpaid balances per employee so a negative current-cycle advance offset
+  // properly nets against that same employee's earlier unpaid approved/pending cycles.
+  const approvedSignedByEmp = new Map<string, number>();
+  const pendingSignedByEmp = new Map<string, number>();
+
   let salaryPaid = 0;
   let draftCount = 0;
   let approvedCount = 0;
@@ -536,23 +549,48 @@ export function computePayrollDashboardTotals(params: {
   for (const p of payrolls) {
     const summary = getPayrollPaymentSummary(p, payments);
     const effective = summary.effectiveStatus;
+    const signedRemaining = round2(p.netSalary - summary.totalPaid);
 
     if (effective === 'draft' || effective === 'under_review') {
       draftCount++;
-      pendingSalary += Math.max(0, p.netSalary);
+      pendingSignedByEmp.set(
+        p.employeeId,
+        round2((pendingSignedByEmp.get(p.employeeId) || 0) + signedRemaining)
+      );
     } else if (effective === 'approved' || effective === 'payment_pending') {
       approvedCount++;
-      approvedSalary += summary.remainingBalance;
-      pendingSalary += summary.remainingBalance;
+      approvedSignedByEmp.set(
+        p.employeeId,
+        round2((approvedSignedByEmp.get(p.employeeId) || 0) + signedRemaining)
+      );
+      pendingSignedByEmp.set(
+        p.employeeId,
+        round2((pendingSignedByEmp.get(p.employeeId) || 0) + signedRemaining)
+      );
     } else if (effective === 'partially_paid') {
       partiallyPaidCount++;
-      approvedSalary += summary.remainingBalance;
-      pendingSalary += summary.remainingBalance;
+      approvedSignedByEmp.set(
+        p.employeeId,
+        round2((approvedSignedByEmp.get(p.employeeId) || 0) + signedRemaining)
+      );
+      pendingSignedByEmp.set(
+        p.employeeId,
+        round2((pendingSignedByEmp.get(p.employeeId) || 0) + signedRemaining)
+      );
       salaryPaid += summary.totalPaid;
     } else if (effective === 'paid') {
       paidCount++;
       salaryPaid += summary.totalPaid;
     }
+  }
+
+  let approvedSalary = 0;
+  for (const val of approvedSignedByEmp.values()) {
+    approvedSalary += Math.max(0, val);
+  }
+  let pendingSalary = 0;
+  for (const val of pendingSignedByEmp.values()) {
+    pendingSalary += Math.max(0, val);
   }
 
   const extraGivenTotal = round2(
