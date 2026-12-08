@@ -552,7 +552,9 @@ service cloud.firestore {
       data.keys().hasOnly([
         'id', 'employeeId', 'employeeName', 'employeeUid', 'advanceDate', 'amount',
         'monthlyRecoveryAmount', 'recoveredAmount', 'outstandingBalance', 'reason',
-        'status', 'approvalStatus', 'approvedBy', 'repaymentHistory', 'recordedBy', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
+        'status', 'approvalStatus', 'approvedBy', 'repaymentHistory',
+        'targetPayrollStartDate', 'targetPayrollEndDate', 'targetPayrollLabel', 'adjustedInPreviousMonth',
+        'recordedBy', 'adminEmails', 'clientUpdatedAt', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
       isValidId(data.employeeId) &&
@@ -568,6 +570,10 @@ service cloud.firestore {
       (!('approvalStatus' in data) || data.approvalStatus in ['pending', 'approved', 'rejected']) &&
       (!('approvedBy' in data) || isStr(data.approvedBy, 120)) &&
       (!('repaymentHistory' in data) || (data.repaymentHistory is list && data.repaymentHistory.size() <= 30 && (data.repaymentHistory.size() == 0 || data.repaymentHistory[0] is map))) &&
+      (!('targetPayrollStartDate' in data) || isStr(data.targetPayrollStartDate, 15)) &&
+      (!('targetPayrollEndDate' in data) || isStr(data.targetPayrollEndDate, 15)) &&
+      (!('targetPayrollLabel' in data) || isStr(data.targetPayrollLabel, 40)) &&
+      (!('adjustedInPreviousMonth' in data) || data.adjustedInPreviousMonth is bool) &&
       isNonEmptyStr(data.recordedBy, 120) &&
       isValidAdminEmails(data.adminEmails) &&
       isNum(data.clientUpdatedAt) &&
@@ -1146,6 +1152,7 @@ service cloud.firestore {
            incoming().diff(existing()).affectedKeys().hasOnly([
              'amount', 'advanceDate', 'monthlyRecoveryAmount', 'recoveredAmount',
              'outstandingBalance', 'status', 'approvalStatus', 'approvedBy', 'repaymentHistory',
+             'targetPayrollStartDate', 'targetPayrollEndDate', 'targetPayrollLabel', 'adjustedInPreviousMonth',
              'reason', 'clientUpdatedAt', 'updatedAt'
            ]))
         );

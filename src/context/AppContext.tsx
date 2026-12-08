@@ -28,6 +28,7 @@ import {
   resolveSyncConflict,
   restoreRecoveredAuditEntries,
   restoreWorkspaceBackupJson,
+  sanitizeAdvanceRecord,
   sanitizeEmployeeRecord,
   saveLocalAndQueue,
   scanRecoverableAuditEntries,
@@ -35,6 +36,7 @@ import {
 import { getDefaultBusinessSettings } from '../utils/seedData';
 import {
   buildAdvanceSettlementUpdates,
+  isAdvanceAssignedToPeriod,
   recalculatePayrollStatement,
   reconcileAdvancesAgainstPaidPayrolls,
   reconcileDuplicateAdvanceDeductions,
@@ -1639,11 +1641,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const saveAdvance = useCallback(
     async (advance: SalaryAdvance, isNew = false) => {
       const prev = await localDb.advances.get(advance.id);
-      const next: SalaryAdvance = {
-        ...advance,
-        adminEmails: getAdminEmailsList(),
-        clientUpdatedAt: Date.now(),
-      };
+      const next: SalaryAdvance = sanitizeAdvanceRecord(
+        {
+          ...advance,
+          adminEmails: getAdminEmailsList(),
+          clientUpdatedAt: Date.now(),
+        },
+        advance.id,
+        getAdminEmailsList()
+      );
       await saveLocalAndQueue('advances', next.id, next as unknown as Record<string, unknown>, prev?.clientUpdatedAt || 0);
       await logAction(
         isNew ? 'CREATE_ADVANCE' : 'UPDATE_ADVANCE',
@@ -1722,8 +1728,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         (a) =>
           a.employeeId === employeeId &&
           a.approvalStatus !== 'rejected' &&
-          a.advanceDate >= cycleStart &&
-          a.advanceDate <= cycleEnd
+          ((a.advanceDate >= cycleStart && a.advanceDate <= cycleEnd) ||
+            isAdvanceAssignedToPeriod(a, cycleStart, cycleEnd))
       );
 
       let reopenedCount = 0;

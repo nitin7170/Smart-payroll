@@ -39,6 +39,273 @@ export interface AdvanceRecoveryAllocation {
   scheduledRecovery: number;
   appliedRecovery: number;
   remainingAfter: number;
+  adjustedInPreviousMonth?: boolean;
+  targetPayrollLabel?: string;
+}
+
+export interface AdvanceLedgerSummary {
+  /** 1. Total cash/bank money disbursed as advances */
+  totalGiven: number;
+  /** Cash/bank advances whose actual advanceDate falls inside the inspected cycle (0 if global) */
+  givenInCycle: number;
+  /** 2. Advances assigned to a salary month/cycle (in-cycle + reassigned, or global active/assigned) */
+  assignedToCycle: number;
+  /** Subset of assigned advances explicitly pulled in from a later month */
+  assignedPrevMonthTotal: number;
+  assignedPrevMonthCount: number;
+  /** 3. Actual amount deducted from salary payrolls (distinct from cash/UPI manual repayments) */
+  deductedFromSalary: number;
+  /** Manual cash/UPI/bank repayments recorded outside salary payroll */
+  manualRepaid: number;
+  /** Combined recovered (deductedFromSalary + manualRepaid) */
+  totalRecovered: number;
+  /** 4. Remaining unrecovered advance balance */
+  remainingBalance: number;
+  activeCount: number;
+  settledCount: number;
+}
+
+export interface AdvancePreviousCycleOption {
+  currentCycle: EmployeePayrollCycle | null;
+  previousCycle: EmployeePayrollCycle | null;
+  lockedPayroll: PayrollRecord | null;
+}
+
+/**
+ * Returns true if the advance is explicitly assigned to the given salary cycle.
+ */
+export function isAdvanceAssignedToPeriod(
+  adv: SalaryAdvance,
+  payrollStartDate?: string,
+  payrollEndDate?: string
+): boolean {
+  const targetEnd = (adv.targetPayrollEndDate || '').trim();
+  if (!targetEnd || !payrollEndDate) return false;
+  if (targetEnd !== payrollEndDate) return false;
+  const targetStart = (adv.targetPayrollStartDate || '').trim();
+  if (payrollStartDate && targetStart && targetStart !== payrollStartDate) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Determines whether a SalaryAdvance is eligible to be recovered in [payrollStartDate, payrollEndDate].
+ * - If explicitly assigned to a salary cycle (`targetPayrollEndDate`):
+ *   - Eligible in that exact cycle (even when `advanceDate > payrollEndDate`, i.e., next-month cash adjusted in prev month).
+ *   - Eligible in later cycles ONLY if unpaid balance carries forward (`targetPayrollEndDate < payrollStartDate`).
+ *   - NOT eligible in earlier cycles (`targetPayrollEndDate > payrollEndDate`).
+ * - Otherwise (Auto mode):
+ *   - Eligible when `!advanceDate || advanceDate <= payrollEndDate`.
+ */
+export function isAdvanceEligibleForPeriod(
+  adv: SalaryAdvance,
+  payrollStartDate?: string,
+  payrollEndDate?: string
+): boolean {
+  if (adv.approvalStatus === 'rejected') return false;
+  const targetEnd = (adv.targetPayrollEndDate || '').trim();
+  if (targetEnd) {
+    if (!payrollEndDate) return true;
+    if (targetEnd === payrollEndDate) return true;
+    if (payrollStartDate) {
+      return targetEnd < payrollStartDate;
+    }
+    return targetEnd < payrollEndDate;
+  }
+  if (!payrollEndDate) return true;
+  return !adv.advanceDate || adv.advanceDate <= payrollEndDate;
+}
+
+/**
+ * Finds an already Paid or Partially Paid payroll matching the target salary cycle for an employee.
+ * Used to block assigning a newer advance into a salary month that has already been paid unless reversed first.
+ */
+export function findLockedPayrollForCycle(
+  employeeId: string,
+  cycleStartDate: string,
+  cycleEndDate: string,
+  payrolls: PayrollRecord[]
+): PayrollRecord | null {
+  if (!employeeId || !cycleEndDate) return null;
+  return (
+    payrolls.find(
+      (p) =>
+        p.employeeId === employeeId &&
+        (p.status === 'paid' || p.status === 'partially_paid') &&
+        ((p.payrollStartDate === cycleStartDate && p.payrollEndDate === cycleEndDate) ||
+          p.payrollEndDate === cycleEndDate)
+    ) || null
+  );
+}
+
+/**
+ * Resolves the salary cycle containing `advanceDate`, the immediately preceding salary cycle,
+ * and whether that previous cycle is already Paid / Partially Paid (locked).
+ */
+export function getAdvancePreviousCycleOption(params: {
+  employee: Employee;
+  advanceDate: string;
+  settings: BusinessSettings;
+  payrolls: PayrollRecord[];
+}): AdvancePreviousCycleOption {
+  const { employee, advanceDate, settings, payrolls } = params;
+  const refDate = advanceDate || getTodayISO();
+  const effectiveSettings = employee.salaryCycleModeOverride
+    ? {
+        ...settings,
+        payrollCycleMode: employee.salaryCycleModeOverride,
+        payrollCycleDay: employee.salaryCycleDayOverride || settings.payrollCycleDay,
+      }
+    : settings;
+
+  const cycles = getSelectableEmployeePayrollCycles(
+    employee.joiningDate,
+    effectiveSettings,
+    refDate,
+    6
+  );
+
+  const currentCycle =
+    cycles.find((c) => c.startDate <= refDate && refDate <= c.endDate) ||
+    cycles.find((c) => c.isCurrent) ||
+    cycles[0] ||
+    null;
+
+  if (!currentCycle) {
+    return { currentCycle: null, previousCycle: null, lockedPayroll: null };
+  }
+
+  const earlierCycles = cycles
+    .filter((c) => c.endDate < currentCycle.startDate)
+    .sort((a, b) => b.endDate.localeCompare(a.endDate));
+  const previousCycle = earlierCycles[0] || null;
+
+  const lockedPayroll = previousCycle
+    ? findLockedPayrollForCycle(employee.id, previousCycle.startDate, previousCycle.endDate, payrolls)
+    : null;
+
+  return { currentCycle, previousCycle, lockedPayroll };
+}
+
+/**
+ * Computes the 4-part advance accounting ledger so cash disbursed, cycle assignment,
+ * payroll salary deductions, manual cash/UPI repayments, and remaining balance are never confused.
+ */
+export function computeAdvanceLedgerSummary(params: {
+  advances: SalaryAdvance[];
+  employeeId?: string;
+  payrollStartDate?: string;
+  payrollEndDate?: string;
+}): AdvanceLedgerSummary {
+  const { advances, employeeId, payrollStartDate, payrollEndDate } = params;
+  const scoped = advances.filter(
+    (a) =>
+      a.approvalStatus !== 'rejected' &&
+      (!employeeId || a.employeeId === employeeId)
+  );
+
+  let totalGiven = 0;
+  let givenInCycle = 0;
+  let assignedToCycle = 0;
+  let assignedPrevMonthTotal = 0;
+  let assignedPrevMonthCount = 0;
+  let deductedFromSalary = 0;
+  let manualRepaid = 0;
+  let remainingBalance = 0;
+  let activeCount = 0;
+  let settledCount = 0;
+
+  for (const adv of scoped) {
+    const amount = Math.max(0, round2(Number(adv.amount) || 0));
+    const recovered = Math.max(0, round2(Number(adv.recoveredAmount) || 0));
+    const outstanding =
+      adv.status === 'active'
+        ? Math.max(0, round2(Number(adv.outstandingBalance) || 0))
+        : 0;
+
+    totalGiven = round2(totalGiven + amount);
+    if (adv.status === 'active' && outstanding > 0) {
+      activeCount++;
+      remainingBalance = round2(remainingBalance + outstanding);
+    } else {
+      settledCount++;
+    }
+
+    const history = Array.isArray(adv.repaymentHistory) ? adv.repaymentHistory : [];
+    const manualFromHistory = round2(
+      history
+        .filter((h) => h.mode !== 'payroll_deduction')
+        .reduce((s, h) => s + Math.max(0, Number(h.amount) || 0), 0)
+    );
+    const payrollFromHistory = round2(
+      history
+        .filter((h) => h.mode === 'payroll_deduction')
+        .reduce((s, h) => s + Math.max(0, Number(h.amount) || 0), 0)
+    );
+
+    // If history exists, trust its payroll vs manual split; if legacy record had recoveredAmount without history,
+    // attribute the uncategorized remainder to payroll deduction.
+    const advManual = Math.min(recovered, manualFromHistory);
+    const advSalaryDeducted =
+      payrollFromHistory > 0
+        ? Math.min(round2(recovered - advManual), payrollFromHistory)
+        : Math.max(0, round2(recovered - advManual));
+
+    manualRepaid = round2(manualRepaid + advManual);
+    deductedFromSalary = round2(deductedFromSalary + advSalaryDeducted);
+
+    if (payrollStartDate && payrollEndDate) {
+      const datedInCycle =
+        Boolean(adv.advanceDate) &&
+        adv.advanceDate >= payrollStartDate &&
+        adv.advanceDate <= payrollEndDate;
+      if (datedInCycle) {
+        givenInCycle = round2(givenInCycle + amount);
+      }
+
+      const explicitlyAssignedHere = isAdvanceAssignedToPeriod(
+        adv,
+        payrollStartDate,
+        payrollEndDate
+      );
+      const explicitlyAssignedElsewhere =
+        Boolean((adv.targetPayrollEndDate || '').trim()) && !explicitlyAssignedHere;
+
+      if (explicitlyAssignedHere) {
+        assignedToCycle = round2(assignedToCycle + amount);
+        if (adv.adjustedInPreviousMonth || (adv.advanceDate && adv.advanceDate > payrollEndDate)) {
+          assignedPrevMonthTotal = round2(assignedPrevMonthTotal + amount);
+          assignedPrevMonthCount++;
+        }
+      } else if (datedInCycle && !explicitlyAssignedElsewhere) {
+        assignedToCycle = round2(assignedToCycle + amount);
+      }
+    } else {
+      // Global ledger: track active advances scheduled/assigned to salary cycles + explicit prev-month assignments
+      if (adv.status === 'active' && outstanding > 0) {
+        assignedToCycle = round2(assignedToCycle + outstanding);
+      }
+      if (adv.adjustedInPreviousMonth && (adv.targetPayrollEndDate || '').trim()) {
+        assignedPrevMonthTotal = round2(assignedPrevMonthTotal + amount);
+        assignedPrevMonthCount++;
+      }
+    }
+  }
+
+  return {
+    totalGiven,
+    givenInCycle,
+    assignedToCycle,
+    assignedPrevMonthTotal,
+    assignedPrevMonthCount,
+    deductedFromSalary,
+    manualRepaid,
+    totalRecovered: round2(deductedFromSalary + manualRepaid),
+    remainingBalance,
+    activeCount,
+    settledCount,
+  };
 }
 
 export interface PayrollProRataBreakdown {
@@ -225,10 +492,11 @@ export function getUnallocatedAdvancesForPeriod(params: {
 
   for (const p of claimingPayrolls) {
     let claimed = round2(p.advanceRecovery);
+    const pStart = p.payrollStartDate || `${p.month}-01`;
     const pEnd = p.payrollEndDate || `${p.month}-31`;
     for (const adv of empActive) {
       if (claimed <= 0) break;
-      if (adv.advanceDate && adv.advanceDate > pEnd) continue;
+      if (!isAdvanceEligibleForPeriod(adv, pStart, pEnd)) continue;
       const rem = remainingById.get(adv.id) ?? 0;
       if (rem <= 0) continue;
       const used = round2(Math.min(claimed, rem));
@@ -247,10 +515,12 @@ export function getUnallocatedAdvancesForPeriod(params: {
 
 /**
  * Computes FIFO advance recovery plan for a specific employee and payroll period.
- * Only advances dated on or before `payrollEndDate` with positive outstanding balance are eligible.
+ * Includes auto advances dated on or before `payrollEndDate` AND any later-dated advances
+ * explicitly assigned to this salary cycle (`targetPayrollEndDate === payrollEndDate`).
  */
 export function computeAdvanceRecoveryPlan(params: {
   employeeId: string;
+  payrollStartDate?: string;
   payrollEndDate: string;
   advances: SalaryAdvance[];
   overrideTotalRecovery?: number;
@@ -259,7 +529,14 @@ export function computeAdvanceRecoveryPlan(params: {
   totalRecovery: number;
   allocations: AdvanceRecoveryAllocation[];
 } {
-  const { employeeId, payrollEndDate, advances, overrideTotalRecovery, maxRecoverableCap } = params;
+  const {
+    employeeId,
+    payrollStartDate,
+    payrollEndDate,
+    advances,
+    overrideTotalRecovery,
+    maxRecoverableCap,
+  } = params;
 
   const eligible = advances
     .filter(
@@ -267,7 +544,7 @@ export function computeAdvanceRecoveryPlan(params: {
         a.employeeId === employeeId &&
         a.status === 'active' &&
         a.outstandingBalance > 0 &&
-        (!a.advanceDate || a.advanceDate <= payrollEndDate)
+        isAdvanceEligibleForPeriod(a, payrollStartDate, payrollEndDate)
     )
     .sort((a, b) => (a.advanceDate || '').localeCompare(b.advanceDate || ''));
 
@@ -287,6 +564,8 @@ export function computeAdvanceRecoveryPlan(params: {
         ),
         appliedRecovery: applied,
         remainingAfter: Math.max(0, round2(adv.outstandingBalance - applied)),
+        adjustedInPreviousMonth: Boolean(adv.adjustedInPreviousMonth),
+        targetPayrollLabel: adv.targetPayrollLabel,
       });
       remainingToAllocate = round2(remainingToAllocate - applied);
     }
@@ -314,6 +593,8 @@ export function computeAdvanceRecoveryPlan(params: {
         scheduledRecovery: scheduled,
         appliedRecovery: applied,
         remainingAfter: Math.max(0, round2(adv.outstandingBalance - applied)),
+        adjustedInPreviousMonth: Boolean(adv.adjustedInPreviousMonth),
+        targetPayrollLabel: adv.targetPayrollLabel,
       });
       runningTotal = round2(runningTotal + applied);
     }
@@ -675,6 +956,7 @@ export function calculatePayrollWithBreakdown(
     overrideAdvanceRecovery !== undefined || autoRecoverAdvances
       ? computeAdvanceRecoveryPlan({
           employeeId: employee.id,
+          payrollStartDate,
           payrollEndDate,
           advances: unallocatedAdvances,
           overrideTotalRecovery: overrideAdvanceRecovery,
@@ -958,6 +1240,7 @@ export function buildAdvanceSettlementUpdates(
   if (payroll.advanceRecovery <= 0) return [];
 
   let remainingToRecover = round2(payroll.advanceRecovery);
+  const cycleStart = payroll.payrollStartDate || '';
   const cutoffDate = payroll.payrollEndDate || '';
   const empActiveAdvances = advances
     .filter(
@@ -965,7 +1248,7 @@ export function buildAdvanceSettlementUpdates(
         a.employeeId === payroll.employeeId &&
         a.status === 'active' &&
         a.outstandingBalance > 0 &&
-        (!cutoffDate || !a.advanceDate || a.advanceDate <= cutoffDate)
+        isAdvanceEligibleForPeriod(a, cycleStart, cutoffDate)
     )
     .sort((a, b) => (a.advanceDate || '').localeCompare(b.advanceDate || ''));
 
@@ -986,6 +1269,9 @@ export function buildAdvanceSettlementUpdates(
     const alreadyLoggedForPayroll = existingHistory.some(
       (h) => h.mode === 'payroll_deduction' && h.id === `pay_${payroll.id}_${adv.id}`
     );
+    const refText = adv.adjustedInPreviousMonth
+      ? `${periodRef} (Adjusted in Prev Month)`
+      : periodRef;
     const nextHistory = alreadyLoggedForPayroll
       ? existingHistory
       : [
@@ -995,7 +1281,7 @@ export function buildAdvanceSettlementUpdates(
             date: settleDate,
             amount: deduct,
             mode: 'payroll_deduction' as const,
-            reference: periodRef,
+            reference: refText,
             recordedBy: payroll.approvedBy || 'Payroll Auto-Recovery',
           },
         ].slice(-30);
@@ -1093,6 +1379,7 @@ export function reconcileAdvancesAgainstPaidPayrolls(params: {
 
     for (const p of paidPayrolls) {
       let rem = round2(p.advanceRecovery);
+      const pStart = p.payrollStartDate || '';
       const cutoff = p.payrollEndDate || '';
       const settleDate = p.paymentDate || p.payrollEndDate || getTodayISO();
       const periodRef =
@@ -1103,7 +1390,7 @@ export function reconcileAdvancesAgainstPaidPayrolls(params: {
       const allocatePass = (enforceCutoff: boolean) => {
         for (const adv of sortedAdvances) {
           if (rem <= 0) break;
-          if (enforceCutoff && cutoff && adv.advanceDate && adv.advanceDate > cutoff) continue;
+          if (enforceCutoff && !isAdvanceEligibleForPeriod(adv, pStart, cutoff)) continue;
           const manual = manualById.get(adv.id) ?? 0;
           const already = expectedPayrollById.get(adv.id) ?? 0;
           const avail = Math.max(0, round2(adv.amount - manual - already));
@@ -1116,7 +1403,9 @@ export function reconcileAdvancesAgainstPaidPayrolls(params: {
             date: settleDate,
             amount: used,
             mode: 'payroll_deduction',
-            reference: periodRef,
+            reference: adv.adjustedInPreviousMonth
+              ? `${periodRef} (Adjusted in Prev Month)`
+              : periodRef,
             recordedBy: p.approvedBy || 'Payroll Auto-Recovery',
           });
           payrollHistoryById.set(adv.id, hist);
@@ -1465,11 +1754,12 @@ export function reconcileDuplicateAdvanceDeductions(params: {
 
     for (const p of sorted) {
       if (!(p.advanceRecovery > 0)) continue;
+      const pStart = p.payrollStartDate || `${p.month}-01`;
       const pEnd = p.payrollEndDate || `${p.month}-31`;
 
       let maxValidRecovery = 0;
       for (const adv of empActive) {
-        if (adv.advanceDate && adv.advanceDate > pEnd) continue;
+        if (!isAdvanceEligibleForPeriod(adv, pStart, pEnd)) continue;
         maxValidRecovery = round2(maxValidRecovery + (remainingById.get(adv.id) ?? 0));
       }
 
@@ -1495,7 +1785,7 @@ export function reconcileDuplicateAdvanceDeductions(params: {
       let toConsume = effectiveRecovery;
       for (const adv of empActive) {
         if (toConsume <= 0) break;
-        if (adv.advanceDate && adv.advanceDate > pEnd) continue;
+        if (!isAdvanceEligibleForPeriod(adv, pStart, pEnd)) continue;
         const rem = remainingById.get(adv.id) ?? 0;
         if (rem <= 0) continue;
         const used = round2(Math.min(toConsume, rem));
@@ -1519,6 +1809,11 @@ export const payrollService = {
   getCyclesForEmployee: getEmployeePayrollCycles,
   getCurrentCycleForEmployee: getCurrentEmployeePayrollCycle,
   hasOverlappingPayrollPeriod,
+  isAdvanceAssignedToPeriod,
+  isAdvanceEligibleForPeriod,
+  findLockedPayrollForCycle,
+  getAdvancePreviousCycleOption,
+  computeAdvanceLedgerSummary,
   getUnallocatedAdvancesForPeriod,
   computeAdvanceRecoveryPlan,
   calculatePayrollWithBreakdown,

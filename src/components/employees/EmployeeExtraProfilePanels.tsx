@@ -5,6 +5,7 @@ import {
   CalendarClock,
   CalendarOff,
   CheckCircle2,
+  Edit3,
   HandCoins,
   Plus,
   Receipt,
@@ -13,13 +14,14 @@ import {
   UserMinus,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import type { Employee } from '../../types/models';
+import type { Employee, SalaryAdvance } from '../../types/models';
 import {
   calculateLeaveBalance,
   formatDateDDMMYYYY,
   formatINR,
   getTodayISO,
 } from '../../utils/calculations';
+import { EditAdvanceModal } from '../advances/EditAdvanceModal';
 
 const NOTICE_PRESET_DAYS = [
   { days: 15, label: '15 Days' },
@@ -64,7 +66,9 @@ export const EmployeeExtraProfilePanels: React.FC<{
   employee: Employee;
   activeTab: ExtraEmployeeProfileTab;
 }> = ({ employee, activeTab }) => {
-  const { leaves, advances, workTasks, expenses, settings, navigateTo } = useApp();
+  const { leaves, advances, workTasks, expenses, settings, can, navigateTo } = useApp();
+  const canManageAdvances = can('manage_advances');
+  const [editingAdvance, setEditingAdvance] = useState<SalaryAdvance | null>(null);
 
   const empLeaves = useMemo(
     () =>
@@ -211,20 +215,46 @@ export const EmployeeExtraProfilePanels: React.FC<{
               key={a.id}
               className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between gap-2"
             >
-              <div>
-                <div className="font-bold text-slate-900 dark:text-white">
-                  {formatINR(a.amount)} · {a.reason || 'Salary Advance'}
+              <div className="min-w-0">
+                <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                  <span>
+                    {formatINR(a.amount)} · {a.reason || 'Salary Advance'}
+                  </span>
+                  {a.adjustedInPreviousMonth && (
+                    <span className="px-1.5 py-0.2 rounded-md bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-200 text-[9px] font-extrabold">
+                      Adjusted in Prev Month{a.targetPayrollLabel ? ` · ${a.targetPayrollLabel}` : ''}
+                    </span>
+                  )}
                 </div>
-                <div className="text-[11px] text-slate-500">
+                <div className="text-[11px] text-slate-500 mt-0.5">
                   {formatDateDDMMYYYY(a.advanceDate)} · Recovered: {formatINR(a.recoveredAmount)}
                 </div>
               </div>
-              <div className="text-right">
-                <div className="font-bold text-rose-600">{formatINR(a.outstandingBalance)} due</div>
-                <div className="text-[10px] uppercase font-bold text-slate-400">{a.status}</div>
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="text-right">
+                  <div className="font-bold text-rose-600">{formatINR(a.outstandingBalance)} due</div>
+                  <div className="text-[10px] uppercase font-bold text-slate-400">{a.status}</div>
+                </div>
+                {canManageAdvances && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingAdvance(a)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#CFE0F7] dark:border-slate-700 text-[#1D4ED8] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-800 text-[10px] font-bold transition-colors"
+                  >
+                    <Edit3 className="w-3 h-3 shrink-0" />
+                    <span>Edit</span>
+                  </button>
+                )}
               </div>
             </div>
           ))
+        )}
+        {editingAdvance && (
+          <EditAdvanceModal
+            advance={editingAdvance}
+            employee={employee}
+            onClose={() => setEditingAdvance(null)}
+          />
         )}
       </div>
     );

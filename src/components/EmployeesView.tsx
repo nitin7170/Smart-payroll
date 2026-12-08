@@ -56,7 +56,13 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import type { Employee, EmployeeStatus, PayrollRecord, SalaryTemplate } from '../types/models';
+import type {
+  Employee,
+  EmployeeStatus,
+  PayrollRecord,
+  SalaryAdvance,
+  SalaryTemplate,
+} from '../types/models';
 import {
   computeShiftDurationHours,
   diffDaysISO,
@@ -97,6 +103,7 @@ import {
   EmployeeExtraProfilePanels,
   EmployeeLifecyclePanel,
 } from './employees/EmployeeExtraProfilePanels';
+import { EditAdvanceModal } from './advances/EditAdvanceModal';
 
 const EMPTY_FORM = (nextCode: string): Omit<Employee, 'adminEmails' | 'clientUpdatedAt'> => ({
   id: nextCode,
@@ -426,6 +433,8 @@ export const EmployeesView: React.FC = () => {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [markAttendanceOpen, setMarkAttendanceOpen] = useState(false);
   const [paymentModalPayroll, setPaymentModalPayroll] = useState<PayrollRecord | null>(null);
+  const [editingAdvance, setEditingAdvance] = useState<SalaryAdvance | null>(null);
+  const canManageAdvances = can('manage_advances');
   const [bilingualDigestRecord, setBilingualDigestRecord] = useState<{
     payroll: PayrollRecord;
     employee: Employee;
@@ -1660,6 +1669,13 @@ export const EmployeesView: React.FC = () => {
           payroll={paymentModalPayroll}
           employee={employees.find((e) => e.id === paymentModalPayroll.employeeId)}
           onClose={() => setPaymentModalPayroll(null)}
+        />
+      )}
+      {editingAdvance && (
+        <EditAdvanceModal
+          advance={editingAdvance}
+          employee={employees.find((e) => e.id === editingAdvance.employeeId)}
+          onClose={() => setEditingAdvance(null)}
         />
       )}
       {bilingualDigestRecord && (
@@ -4965,7 +4981,13 @@ export const EmployeesView: React.FC = () => {
                                   <Calendar className="w-3 h-3 text-amber-600 shrink-0" />
                                   <span>{formatShortDate(adv.advanceDate)}</span>
                                 </span>
-                                {inSelectedPeriod && (
+                                {adv.adjustedInPreviousMonth && (
+                                  <span className="px-1.5 py-0.2 rounded-md bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-200 text-[10px] font-bold">
+                                    Adjusted in Prev Month
+                                    {adv.targetPayrollLabel ? ` · ${adv.targetPayrollLabel}` : ''}
+                                  </span>
+                                )}
+                                {inSelectedPeriod && !adv.adjustedInPreviousMonth && (
                                   <span className="px-1.5 py-0.2 rounded-md bg-blue-100 dark:bg-blue-950/70 text-[#0052CC] dark:text-sky-300 text-[10px] font-bold">
                                     Selected Period
                                   </span>
@@ -4993,22 +5015,34 @@ export const EmployeesView: React.FC = () => {
                               <div className="text-[10px] font-semibold text-slate-500">Given</div>
                             </div>
                           </div>
-                          <div className="flex items-center justify-between pt-1 border-t border-slate-200/60 dark:border-slate-700/60 text-[11px]">
+                          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-700/60 text-[11px]">
                             <span className="text-slate-600 dark:text-slate-300">
                               Recovered:{' '}
                               <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
                                 {formatINR(adv.recoveredAmount)}
                               </span>
                             </span>
-                            <span
-                              className={`font-mono font-bold ${
-                                isActiveAdv
-                                  ? 'text-rose-700 dark:text-rose-300'
-                                  : 'text-emerald-700 dark:text-emerald-300'
-                              }`}
-                            >
-                              {isActiveAdv ? `Bal: ${formatINR(adv.outstandingBalance)}` : 'Bal: ₹0'}
-                            </span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span
+                                className={`font-mono font-bold ${
+                                  isActiveAdv
+                                    ? 'text-rose-700 dark:text-rose-300'
+                                    : 'text-emerald-700 dark:text-emerald-300'
+                                }`}
+                              >
+                                {isActiveAdv ? `Bal: ${formatINR(adv.outstandingBalance)}` : 'Bal: ₹0'}
+                              </span>
+                              {canManageAdvances && (
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingAdvance(adv)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-[#CFE0F7] dark:border-slate-700 text-[#1D4ED8] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-800 text-[10px] font-bold transition-colors"
+                                >
+                                  <Edit3 className="w-2.5 h-2.5 shrink-0" />
+                                  <span>Edit</span>
+                                </button>
+                              )}
+                            </div>
                           </div>
                         </div>
                       );

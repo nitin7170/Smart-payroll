@@ -29,11 +29,19 @@ function getPeriodAdvances(
   return advances
     .filter((a) => {
       if (a.employeeId !== payroll.employeeId) return false;
-      if (payroll.payrollStartDate && payroll.payrollEndDate && a.advanceDate) {
-        return (
-          a.advanceDate >= payroll.payrollStartDate &&
-          a.advanceDate <= payroll.payrollEndDate
-        );
+      if (a.approvalStatus === 'rejected') return false;
+      if (payroll.payrollStartDate && payroll.payrollEndDate) {
+        const assignedHere =
+          Boolean(a.targetPayrollEndDate) &&
+          a.targetPayrollEndDate === payroll.payrollEndDate &&
+          (!a.targetPayrollStartDate || a.targetPayrollStartDate === payroll.payrollStartDate);
+        if (assignedHere) return true;
+        if (a.advanceDate) {
+          return (
+            a.advanceDate >= payroll.payrollStartDate &&
+            a.advanceDate <= payroll.payrollEndDate
+          );
+        }
       }
       return a.advanceDate?.startsWith(payroll.month);
     })
@@ -194,8 +202,9 @@ export function buildBilingualSalaryDigestText(params: SalaryDigestParams): stri
   if (periodAdvances.length > 0) {
     lines.push(``, `*Datewise Advances Given (This Period):*`);
     periodAdvances.forEach((adv) => {
+      const prevTag = adv.adjustedInPreviousMonth ? ' [Adjusted in Prev Month]' : '';
       lines.push(
-        `• ${formatDateDDMMYYYY(adv.advanceDate)}: ${formatINR(adv.amount)} (${adv.reason || 'Advance'})`
+        `• ${formatDateDDMMYYYY(adv.advanceDate)}: ${formatINR(adv.amount)} (${adv.reason || 'Advance'})${prevTag}`
       );
     });
   }
@@ -299,6 +308,9 @@ export function buildBilingualAdvanceText(params: {
       `━━━━━━━━━━━━━━━━━━`,
       `कर्मचारी: *${empName}* (${empCode})`,
       `दिनांक: ${formatDateDDMMYYYY(advance.advanceDate)}`,
+      ...(advance.adjustedInPreviousMonth && advance.targetPayrollLabel
+        ? [`वेतन अवधि: पिछले महीने में समायोजित (${advance.targetPayrollLabel})`]
+        : []),
       `कारण: ${advance.reason || 'वेतन एडवांस'}`,
       `दिया गया एडवांस: *${formatINR(advance.amount)}*`,
       `वसूल राशि: ${formatINR(advance.recoveredAmount)}`,
@@ -315,6 +327,9 @@ export function buildBilingualAdvanceText(params: {
     `━━━━━━━━━━━━━━━━━━`,
     `Employee: *${empName}* (${empCode})`,
     `Date: ${formatDateDDMMYYYY(advance.advanceDate)}`,
+    ...(advance.adjustedInPreviousMonth && advance.targetPayrollLabel
+      ? [`Salary Cycle: Adjusted in Prev Month (${advance.targetPayrollLabel})`]
+      : []),
     `Reason: ${advance.reason || 'Salary Advance'}`,
     `Advance Paid: *${formatINRPlain(advance.amount)}*`,
     `Recovered: ${formatINRPlain(advance.recoveredAmount)}`,

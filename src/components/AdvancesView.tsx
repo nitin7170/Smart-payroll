@@ -18,6 +18,7 @@ import {
   IndianRupee,
   Languages,
   ListFilter,
+  Lock,
   Plus,
   RefreshCw,
   Search,
@@ -35,6 +36,11 @@ import {
   formatINRPlain,
   getTodayISO,
 } from '../utils/calculations';
+import {
+  computeAdvanceLedgerSummary,
+  findLockedPayrollForCycle,
+  getAdvancePreviousCycleOption,
+} from '../services/payrollService';
 import {
   exportReportToExcel,
   exportReportToPDF,
@@ -121,6 +127,7 @@ export const AdvancesView: React.FC = () => {
   const {
     employees,
     advances,
+    payrolls,
     settings,
     currentUserProfile,
     can,
@@ -157,6 +164,7 @@ export const AdvancesView: React.FC = () => {
   const [advanceDate, setAdvanceDate] = useState(todayISO);
   const [amount, setAmount] = useState<number>(5000);
   const [monthlyRecovery, setMonthlyRecovery] = useState<number>(0);
+  const [assignCycleMode, setAssignCycleMode] = useState<'auto' | 'prev_month'>('auto');
   const [reasonOption, setReasonOption] = useState<AdvanceReasonOption>('Salary Advance');
   const [customReason, setCustomReason] = useState('');
   const [repayMode, setRepayMode] = useState<'cash' | 'upi' | 'bank_transfer' | 'payroll_deduction' | 'other'>('cash');
@@ -166,6 +174,7 @@ export const AdvancesView: React.FC = () => {
   const [repayModal, setRepayModal] = useState<SalaryAdvance | null>(null);
   const [repayAmount, setRepayAmount] = useState(0);
   const [editingAdvance, setEditingAdvance] = useState<SalaryAdvance | null>(null);
+  const [editAssignCycleMode, setEditAssignCycleMode] = useState<'auto' | 'prev_month'>('auto');
   const [editReasonOption, setEditReasonOption] = useState<AdvanceReasonOption>('Salary Advance');
   const [editCustomReason, setEditCustomReason] = useState('');
   const [receiptModalAdvance, setReceiptModalAdvance] = useState<SalaryAdvance | null>(null);
@@ -191,16 +200,21 @@ export const AdvancesView: React.FC = () => {
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [employees]);
 
-  // Overall KPI Totals
+  // Overall 4-Part Advance Ledger & KPI Totals
+  const ledgerSummary = useMemo(
+    () => computeAdvanceLedgerSummary({ advances }),
+    [advances]
+  );
+
   const totals = useMemo(() => {
-    const issued = advances.reduce((s, a) => s + a.amount, 0);
-    const recovered = advances.reduce((s, a) => s + a.recoveredAmount, 0);
-    const outstanding = advances.reduce((s, a) => s + a.outstandingBalance, 0);
+    const issued = ledgerSummary.totalGiven;
+    const recovered = ledgerSummary.totalRecovered;
+    const outstanding = ledgerSummary.remainingBalance;
     const activeCount = advances.filter((a) => a.status === 'active').length;
     const completedCount = advances.filter((a) => a.status === 'settled').length;
     const overdueCount = advances.filter((a) => isAdvanceOverdue(a, todayISO)).length;
     return { issued, recovered, outstanding, activeCount, completedCount, overdueCount };
-  }, [advances, todayISO]);
+  }, [advances, ledgerSummary, todayISO]);
 
   // Filtered Advances List
   const filteredAdvances = useMemo(() => {
@@ -252,13 +266,23 @@ export const AdvancesView: React.FC = () => {
     searchQuery,
   ]);
 
-  // Summary Totals for currently filtered list
-  const filteredTotals = useMemo(() => {
-    const issued = filteredAdvances.reduce((s, a) => s + a.amount, 0);
-    const recovered = filteredAdvances.reduce((s, a) => s + a.recoveredAmount, 0);
-    const outstanding = filteredAdvances.reduce((s, a) => s + a.outstandingBalance, 0);
-    return { issued, recovered, outstanding };
-  }, [filteredAdvances]);
+  // Summary Totals for currently filtered list (4-part ledger)
+  const filteredLedger = useMemo(
+    () => computeAdvanceLedgerSummary({ advances: filteredAdvances }),
+    [filteredAdvances]
+  );
+
+  const filteredTotals = useMemo(
+    () => ({
+      issued: filteredLedger.totalGiven,
+      assigned: filteredLedger.assignedToCycle,
+      deductedFromSalary: filteredLedger.deductedFromSalary,
+      manualRepaid: filteredLedger.manualRepaid,
+      recovered: filteredLedger.totalRecovered,
+      outstanding: filteredLedger.remainingBalance,
+    }),
+    [filteredLedger]
+  );
 
   const resolvedReason =
     reasonOption === 'Others' ? customReason.trim() : reasonOption;
@@ -272,6 +296,37 @@ export const AdvancesView: React.FC = () => {
       ? activeEmployees.find((item) => item.id === (empId || activeEmployees[0]?.id))
       : myEmp;
     if (!emp || amount <= 0 || !resolvedReason) return;
+
+    let targetPayrollStartDate = '';
+    let targetPayrollEndDate = '';
+    let targetPayrollLabel = '';
+    let adjustedInPreviousMonth = false;
+
+    if (canManage && assignCycleMode === 'prev_month') {
+      const cycleInfo = getAdvancePreviousCycleOption({
+        employee: emp,
+        advanceDate,
+        settings,
+        payrolls,
+      });
+      if (!cycleInfo.previousCycle) {
+        notify('No previous salary cycle found for this employee to adjust against.', 'error');
+        return;
+      }
+      if (cycleInfo.lockedPayroll) {
+        notify(
+          `Previous cycle (${cycleInfo.previousCycle.shortLabel}) is already ${
+            cycleInfo.lockedPayroll.status === 'paid' ? 'Paid' : 'Partially Paid'
+          }. Reverse that payout first to assign this advance to the previous month.`,
+          'error'
+        );
+        return;
+      }
+      targetPayrollStartDate = cycleInfo.previousCycle.startDate;
+      targetPayrollEndDate = cycleInfo.previousCycle.endDate;
+      targetPayrollLabel = cycleInfo.previousCycle.shortLabel;
+      adjustedInPreviousMonth = advanceDate > cycleInfo.previousCycle.endDate;
+    }
 
     const adv: SalaryAdvance = {
       id: `ADV_${Date.now()}`,
@@ -288,6 +343,10 @@ export const AdvancesView: React.FC = () => {
       approvalStatus: canManage ? 'approved' : 'pending',
       approvedBy: canManage ? currentUserProfile?.displayName || 'Admin' : '',
       repaymentHistory: [],
+      targetPayrollStartDate,
+      targetPayrollEndDate,
+      targetPayrollLabel,
+      adjustedInPreviousMonth,
       recordedBy: currentUserProfile?.displayName || (canManage ? 'Admin' : emp.fullName),
       adminEmails: getAdminEmailsList(),
       clientUpdatedAt: Date.now(),
@@ -296,6 +355,7 @@ export const AdvancesView: React.FC = () => {
     await saveAdvance(adv, true);
     setModalOpen(false);
     setMonthlyRecovery(0);
+    setAssignCycleMode('auto');
     setReasonOption('Salary Advance');
     setCustomReason('');
     if (canManage) {
@@ -384,10 +444,11 @@ export const AdvancesView: React.FC = () => {
       'Code',
       'Department',
       'Date',
+      'Assigned Cycle',
       'Reason',
-      'Advance Amount',
-      'Recovered',
-      'Outstanding',
+      'Advance Given',
+      'Salary Deducted',
+      'Remaining',
       'Status',
     ];
     const rows = filteredAdvances.map((adv, idx) => {
@@ -398,12 +459,16 @@ export const AdvancesView: React.FC = () => {
           : isAdvanceOverdue(adv, todayISO)
           ? 'Overdue'
           : 'Active';
+      const cycleLabel = adv.adjustedInPreviousMonth && adv.targetPayrollLabel
+        ? `Adjusted in Prev Month (${adv.targetPayrollLabel})`
+        : adv.targetPayrollLabel || 'Auto';
       return [
         idx + 1,
         emp?.fullName || adv.employeeName,
         emp?.employeeCode || adv.employeeId,
         emp?.department || '—',
         formatDateDDMMYYYY(adv.advanceDate),
+        cycleLabel,
         adv.reason || 'Salary Advance',
         formatINRPlain(adv.amount),
         formatINRPlain(adv.recoveredAmount),
@@ -414,9 +479,11 @@ export const AdvancesView: React.FC = () => {
     const shareText = [
       `*${settings.businessName}* — Salary Advances & Recovery (${periodLabel})`,
       `Records: ${filteredAdvances.length}`,
-      `Total Advances: ${formatINR(filteredTotals.issued)}`,
-      `Total Recovered: ${formatINR(filteredTotals.recovered)}`,
-      `Outstanding Balance: ${formatINR(filteredTotals.outstanding)}`,
+      `Advance Given: ${formatINR(filteredTotals.issued)}`,
+      `Deducted from Salary: ${formatINR(filteredTotals.deductedFromSalary)}${
+        filteredTotals.manualRepaid > 0 ? ` (+ ${formatINR(filteredTotals.manualRepaid)} cash repaid)` : ''
+      }`,
+      `Remaining Balance: ${formatINR(filteredTotals.outstanding)}`,
     ].join('\n');
     return { periodLabel, headers, rows, shareText };
   };
@@ -507,6 +574,44 @@ export const AdvancesView: React.FC = () => {
       editReasonOption === 'Others' ? editCustomReason.trim() : editReasonOption;
     if (!finalEditReason) return;
 
+    const emp = empMap.get(editingAdvance.employeeId);
+    let targetPayrollStartDate = '';
+    let targetPayrollEndDate = '';
+    let targetPayrollLabel = '';
+    let adjustedInPreviousMonth = false;
+
+    if (editAssignCycleMode === 'prev_month') {
+      const cycleInfo = emp
+        ? getAdvancePreviousCycleOption({
+            employee: emp,
+            advanceDate: editingAdvance.advanceDate,
+            settings,
+            payrolls,
+          })
+        : { currentCycle: null, previousCycle: null, lockedPayroll: null };
+      const targetStart = cycleInfo.previousCycle?.startDate || editingAdvance.targetPayrollStartDate || '';
+      const targetEnd = cycleInfo.previousCycle?.endDate || editingAdvance.targetPayrollEndDate || '';
+      const targetLabel = cycleInfo.previousCycle?.shortLabel || editingAdvance.targetPayrollLabel || '';
+      if (!targetEnd) {
+        notify('No previous salary cycle found for this employee to adjust against.', 'error');
+        return;
+      }
+      const locked = findLockedPayrollForCycle(editingAdvance.employeeId, targetStart, targetEnd, payrolls);
+      if (locked) {
+        notify(
+          `Previous cycle (${targetLabel}) is already ${
+            locked.status === 'paid' ? 'Paid' : 'Partially Paid'
+          }. Reverse that payout first to assign this advance to the previous month.`,
+          'error'
+        );
+        return;
+      }
+      targetPayrollStartDate = targetStart;
+      targetPayrollEndDate = targetEnd;
+      targetPayrollLabel = targetLabel;
+      adjustedInPreviousMonth = editingAdvance.advanceDate > targetEnd;
+    }
+
     const cleanAmount = Math.round(editingAdvance.amount * 100) / 100;
     const cleanMonthly = Math.min(
       cleanAmount,
@@ -525,6 +630,10 @@ export const AdvancesView: React.FC = () => {
         outstandingBalance,
         reason: finalEditReason.slice(0, 300),
         status: outstandingBalance <= 0 ? 'settled' : 'active',
+        targetPayrollStartDate,
+        targetPayrollEndDate,
+        targetPayrollLabel,
+        adjustedInPreviousMonth,
         clientUpdatedAt: Date.now(),
       },
       false
@@ -544,6 +653,9 @@ export const AdvancesView: React.FC = () => {
       setEditReasonOption('Others');
       setEditCustomReason(trimmed);
     }
+    setEditAssignCycleMode(
+      adv.targetPayrollEndDate && adv.adjustedInPreviousMonth ? 'prev_month' : 'auto'
+    );
     setEditingAdvance({ ...adv });
   };
 
@@ -578,49 +690,80 @@ export const AdvancesView: React.FC = () => {
         </div>
       </div>
 
-      {/* 3-Card Pastel KPI Strip */}
-      <div className="grid grid-cols-3 gap-2 sm:gap-3">
-        {/* Total Advances */}
-        <div className="rounded-2xl p-2.5 sm:p-4 bg-gradient-to-br from-[#E6FAEE] to-[#D1F5DE] dark:from-emerald-950/60 dark:to-emerald-900/35 border border-[#BEEFD0] dark:border-emerald-800/60 shadow-2xs flex items-center gap-2 sm:gap-3">
+      {/* 4-Part Advance Ledger Pastel KPI Grid */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
+        {/* 1. Advance Given (Cash / Bank) */}
+        <div className="rounded-2xl p-2.5 sm:p-3.5 bg-gradient-to-br from-[#E6FAEE] to-[#D1F5DE] dark:from-emerald-950/60 dark:to-emerald-900/35 border border-[#BEEFD0] dark:border-emerald-800/60 shadow-2xs flex items-center gap-2 sm:gap-3">
           <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-white/75 dark:bg-slate-900/70 text-[#15803D] dark:text-emerald-400 flex items-center justify-center shrink-0">
             <HandCoins className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-[9px] sm:text-xs font-bold text-[#14532D] dark:text-emerald-200 leading-tight truncate">
-              Total Advances
+            <div className="text-[10px] sm:text-xs font-bold text-[#14532D] dark:text-emerald-200 leading-tight truncate">
+              Advance Given
             </div>
-            <div className="font-display font-extrabold text-xs sm:text-xl text-[#0F1F3D] dark:text-white tabular-nums truncate mt-0.5">
-              {formatINR(totals.issued)}
+            <div className="font-display font-extrabold text-sm sm:text-xl text-[#0F1F3D] dark:text-white tabular-nums truncate mt-0.5">
+              {formatINR(ledgerSummary.totalGiven)}
+            </div>
+            <div className="text-[9px] sm:text-[10px] font-semibold text-emerald-800/75 dark:text-emerald-300/80 truncate">
+              Cash / bank disbursed
             </div>
           </div>
         </div>
 
-        {/* Total Recovered */}
-        <div className="rounded-2xl p-2.5 sm:p-4 bg-gradient-to-br from-[#ECF5FF] to-[#DBEBFD] dark:from-blue-950/60 dark:to-blue-900/35 border border-[#C6DFFE] dark:border-blue-800/60 shadow-2xs flex items-center gap-2 sm:gap-3">
+        {/* 2. Assigned to Salary Month */}
+        <div className="rounded-2xl p-2.5 sm:p-3.5 bg-gradient-to-br from-[#F1ECFF] to-[#E3D8FF] dark:from-indigo-950/60 dark:to-violet-900/35 border border-[#D4C4FF] dark:border-indigo-800/60 shadow-2xs flex items-center gap-2 sm:gap-3">
+          <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-white/75 dark:bg-slate-900/70 text-[#6D28D9] dark:text-indigo-300 flex items-center justify-center shrink-0">
+            <Calendar className="w-4 h-4 sm:w-5 sm:h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10px] sm:text-xs font-bold text-[#4C1D95] dark:text-indigo-200 leading-tight truncate">
+              Assigned to Salary
+            </div>
+            <div className="font-display font-extrabold text-sm sm:text-xl text-[#0F1F3D] dark:text-white tabular-nums truncate mt-0.5">
+              {formatINR(ledgerSummary.assignedToCycle)}
+            </div>
+            <div className="text-[9px] sm:text-[10px] font-semibold text-indigo-800/80 dark:text-indigo-300/80 truncate">
+              {ledgerSummary.assignedPrevMonthCount > 0
+                ? `${ledgerSummary.assignedPrevMonthCount} in Prev Mo (${formatINR(ledgerSummary.assignedPrevMonthTotal)})`
+                : 'Auto at cycle end'}
+            </div>
+          </div>
+        </div>
+
+        {/* 3. Deducted from Salary */}
+        <div className="rounded-2xl p-2.5 sm:p-3.5 bg-gradient-to-br from-[#ECF5FF] to-[#DBEBFD] dark:from-blue-950/60 dark:to-blue-900/35 border border-[#C6DFFE] dark:border-blue-800/60 shadow-2xs flex items-center gap-2 sm:gap-3">
           <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-white/75 dark:bg-slate-900/70 text-[#1A85FF] dark:text-blue-400 flex items-center justify-center shrink-0">
             <CalendarCheck2 className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-[9px] sm:text-xs font-bold text-[#1E3A8A] dark:text-blue-200 leading-tight truncate">
-              Total Recovered
+            <div className="text-[10px] sm:text-xs font-bold text-[#1E3A8A] dark:text-blue-200 leading-tight truncate">
+              Deducted from Salary
             </div>
-            <div className="font-display font-extrabold text-xs sm:text-xl text-[#0F1F3D] dark:text-white tabular-nums truncate mt-0.5">
-              {formatINR(totals.recovered)}
+            <div className="font-display font-extrabold text-sm sm:text-xl text-[#0F1F3D] dark:text-white tabular-nums truncate mt-0.5">
+              {formatINR(ledgerSummary.deductedFromSalary)}
+            </div>
+            <div className="text-[9px] sm:text-[10px] font-semibold text-blue-800/75 dark:text-blue-300/80 truncate">
+              {ledgerSummary.manualRepaid > 0
+                ? `+ ${formatINR(ledgerSummary.manualRepaid)} cash repaid`
+                : 'Recovered via payroll'}
             </div>
           </div>
         </div>
 
-        {/* Outstanding Balance */}
-        <div className="rounded-2xl p-2.5 sm:p-4 bg-gradient-to-br from-[#FFF7DE] to-[#FDE9AC] dark:from-amber-950/60 dark:to-amber-900/35 border border-[#F9DC8C] dark:border-amber-800/60 shadow-2xs flex items-center gap-2 sm:gap-3">
+        {/* 4. Remaining Advance Balance */}
+        <div className="rounded-2xl p-2.5 sm:p-3.5 bg-gradient-to-br from-[#FFF7DE] to-[#FDE9AC] dark:from-amber-950/60 dark:to-amber-900/35 border border-[#F9DC8C] dark:border-amber-800/60 shadow-2xs flex items-center gap-2 sm:gap-3">
           <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-white/75 dark:bg-slate-900/70 text-[#B45309] dark:text-amber-400 flex items-center justify-center shrink-0">
             <Clock className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-[9px] sm:text-xs font-bold text-[#78350F] dark:text-amber-200 leading-tight truncate">
-              Outstanding Balance
+            <div className="text-[10px] sm:text-xs font-bold text-[#78350F] dark:text-amber-200 leading-tight truncate">
+              Remaining Balance
             </div>
-            <div className="font-display font-extrabold text-xs sm:text-xl text-[#92400E] dark:text-amber-300 tabular-nums truncate mt-0.5">
-              {formatINR(totals.outstanding)}
+            <div className="font-display font-extrabold text-sm sm:text-xl text-[#92400E] dark:text-amber-300 tabular-nums truncate mt-0.5">
+              {formatINR(ledgerSummary.remainingBalance)}
+            </div>
+            <div className="text-[9px] sm:text-[10px] font-semibold text-amber-900/75 dark:text-amber-300/80 truncate">
+              {totals.activeCount} active · {totals.completedCount} settled
             </div>
           </div>
         </div>
@@ -700,6 +843,7 @@ export const AdvancesView: React.FC = () => {
               onClick={() => {
                 setEmpId(activeEmployees[0]?.id || '');
                 setAdvanceDate(todayISO);
+                setAssignCycleMode('auto');
                 setModalOpen(true);
               }}
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[40px] rounded-full bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white text-xs font-bold shadow-[0_5px_14px_rgba(0,98,230,0.28)] hover:opacity-95 active:scale-[0.98] transition-all whitespace-nowrap shrink-0"
@@ -851,11 +995,18 @@ export const AdvancesView: React.FC = () => {
                           <div className="font-mono text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">
                             {empCode}
                           </div>
-                          {adv.reason && (
-                            <span className="mt-1 inline-block max-w-full truncate px-2 py-0.5 rounded-md bg-[#EAF3FF] dark:bg-blue-950/60 text-[#1D5FD1] dark:text-blue-300 text-[10px] font-bold">
-                              {adv.reason}
-                            </span>
-                          )}
+                          <div className="flex flex-wrap items-center gap-1 mt-1">
+                            {adv.reason && (
+                              <span className="inline-block max-w-full truncate px-2 py-0.5 rounded-md bg-[#EAF3FF] dark:bg-blue-950/60 text-[#1D5FD1] dark:text-blue-300 text-[10px] font-bold">
+                                {adv.reason}
+                              </span>
+                            )}
+                            {adv.adjustedInPreviousMonth && (
+                              <span className="inline-block max-w-full truncate px-2 py-0.5 rounded-md bg-[#EFE9FF] dark:bg-indigo-950/70 text-[#5B21B6] dark:text-indigo-300 border border-[#D8C8FF] dark:border-indigo-800 text-[9px] font-extrabold">
+                                Adjusted in Prev Month{adv.targetPayrollLabel ? ` · ${adv.targetPayrollLabel}` : ''}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
 
@@ -951,6 +1102,13 @@ export const AdvancesView: React.FC = () => {
                           Recorded by{' '}
                           <strong className="text-[#0F1F3D] dark:text-slate-200">
                             {adv.recordedBy || 'Admin'}
+                          </strong>
+                          {' · '}
+                          Salary Cycle:{' '}
+                          <strong className="text-indigo-700 dark:text-indigo-300">
+                            {adv.adjustedInPreviousMonth && adv.targetPayrollLabel
+                              ? `Adjusted in Prev Month (${adv.targetPayrollLabel})`
+                              : adv.targetPayrollLabel || 'Auto (Same / Next Unpaid)'}
                           </strong>
                         </div>
                         {adv.status === 'settled' && (
@@ -1091,35 +1249,43 @@ export const AdvancesView: React.FC = () => {
           )}
         </div>
 
-        {/* Summary Footer Strip */}
+        {/* Summary Footer Strip (4-Part Ledger) */}
         <div className="rounded-2xl bg-[#F7FAFF] dark:bg-slate-800/70 border border-[#E3ECF8] dark:border-slate-700/80 px-3.5 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Coins className="w-4 h-4 text-[#1A85FF] shrink-0" />
             <span className="font-display font-extrabold text-xs sm:text-sm text-[#0F1F3D] dark:text-white">
-              Summary
+              Ledger Summary
             </span>
           </div>
 
-          <div className="flex-1 grid grid-cols-3 gap-2 sm:max-w-lg">
+          <div className="flex-1 grid grid-cols-2 sm:grid-cols-4 gap-2 sm:max-w-2xl">
             <div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">
-                Total Advances
+                Advance Given
               </div>
               <div className="font-display font-extrabold text-xs sm:text-sm text-[#0F1F3D] dark:text-white tabular-nums">
                 {formatINR(filteredTotals.issued)}
               </div>
             </div>
             <div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">
-                Total Recovered
+              <div className="text-[10px] text-indigo-700 dark:text-indigo-300 font-semibold">
+                Assigned to Salary
               </div>
-              <div className="font-display font-extrabold text-xs sm:text-sm text-[#16A34A] dark:text-emerald-400 tabular-nums">
-                {formatINR(filteredTotals.recovered)}
+              <div className="font-display font-extrabold text-xs sm:text-sm text-indigo-700 dark:text-indigo-300 tabular-nums">
+                {formatINR(filteredTotals.assigned)}
               </div>
             </div>
-            <div className="text-right">
+            <div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold">
+                Salary Deducted
+              </div>
+              <div className="font-display font-extrabold text-xs sm:text-sm text-[#16A34A] dark:text-emerald-400 tabular-nums">
+                {formatINR(filteredTotals.deductedFromSalary)}
+              </div>
+            </div>
+            <div className="sm:text-right">
               <div className="text-[10px] text-[#BE123C] dark:text-rose-300 font-semibold">
-                Outstanding
+                Remaining
               </div>
               <div className="font-display font-extrabold text-xs sm:text-sm text-[#BE123C] dark:text-rose-400 tabular-nums">
                 {formatINR(filteredTotals.outstanding)}
@@ -1167,6 +1333,14 @@ export const AdvancesView: React.FC = () => {
               .filter((a) => a.employeeId === selectedEmp.id && a.status === 'active')
               .reduce((sum, a) => sum + a.outstandingBalance, 0)
           : 0;
+        const createPrevCycleInfo = selectedEmp
+          ? getAdvancePreviousCycleOption({
+              employee: selectedEmp,
+              advanceDate,
+              settings,
+              payrolls,
+            })
+          : { currentCycle: null, previousCycle: null, lockedPayroll: null };
         const quickAmounts = [500, 1000, 2000, 5000, 10000];
 
         return (
@@ -1319,7 +1493,7 @@ export const AdvancesView: React.FC = () => {
                         </span>
                       ) : (
                         <span className="text-[10px] text-emerald-600 dark:text-emerald-400">
-                          Full adjustment in same cycle
+                          Full adjustment in target cycle
                         </span>
                       )}
                     </label>
@@ -1331,10 +1505,94 @@ export const AdvancesView: React.FC = () => {
                       onChange={(e) =>
                         setMonthlyRecovery(e.target.value === '' ? 0 : Math.max(0, Number(e.target.value)))
                       }
-                      placeholder="Leave blank to deduct full advance in this month"
+                      placeholder="Leave blank to deduct full advance in target month"
                       className="w-full px-3 py-2 min-h-[40px] font-display font-bold text-xs tabular-nums border border-[#CFE0F7] dark:border-slate-700 rounded-xl bg-[#F8FBFF] dark:bg-slate-800 text-[#0F1F3D] dark:text-white"
                     />
                   </div>
+
+                  {/* Adjust Against Salary Cycle (Same / Next Unpaid vs Previous Month) */}
+                  {canManage && selectedEmp && (
+                    <div className="rounded-2xl bg-[#F5F3FF] dark:bg-indigo-950/30 border border-[#DDD6FE] dark:border-indigo-800/60 p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-[#4C1D95] dark:text-indigo-200">
+                          Adjust Against Salary Month
+                        </span>
+                        <span className="text-[10px] font-semibold text-indigo-700/80 dark:text-indigo-300">
+                          Keeps real payment date
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setAssignCycleMode('auto')}
+                          className={`px-2.5 py-2 rounded-xl border text-left transition-all ${
+                            assignCycleMode === 'auto'
+                              ? 'bg-[#1A85FF] border-[#1A85FF] text-white shadow-xs'
+                              : 'bg-white dark:bg-slate-900 border-[#D4C4FF] dark:border-indigo-800 text-[#0F1F3D] dark:text-slate-200'
+                          }`}
+                        >
+                          <div className="text-[11px] font-extrabold leading-tight">Auto (Current)</div>
+                          <div
+                            className={`text-[9px] mt-0.5 truncate ${
+                              assignCycleMode === 'auto'
+                                ? 'text-blue-100'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {createPrevCycleInfo.currentCycle?.shortLabel || 'Same / next unpaid'}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!createPrevCycleInfo.previousCycle || Boolean(createPrevCycleInfo.lockedPayroll)}
+                          onClick={() => setAssignCycleMode('prev_month')}
+                          className={`px-2.5 py-2 rounded-xl border text-left transition-all ${
+                            assignCycleMode === 'prev_month' && !createPrevCycleInfo.lockedPayroll
+                              ? 'bg-[#6D28D9] border-[#6D28D9] text-white shadow-xs'
+                              : !createPrevCycleInfo.previousCycle || createPrevCycleInfo.lockedPayroll
+                              ? 'bg-slate-100 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-400 cursor-not-allowed'
+                              : 'bg-white dark:bg-slate-900 border-[#D4C4FF] dark:border-indigo-800 text-[#0F1F3D] dark:text-slate-200'
+                          }`}
+                        >
+                          <div className="text-[11px] font-extrabold leading-tight flex items-center gap-1">
+                            {createPrevCycleInfo.lockedPayroll && <Lock className="w-3 h-3 shrink-0" />}
+                            <span>Previous Month</span>
+                          </div>
+                          <div
+                            className={`text-[9px] mt-0.5 truncate ${
+                              assignCycleMode === 'prev_month' && !createPrevCycleInfo.lockedPayroll
+                                ? 'text-purple-100'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {createPrevCycleInfo.previousCycle
+                              ? createPrevCycleInfo.lockedPayroll
+                                ? `Locked (${createPrevCycleInfo.lockedPayroll.status === 'paid' ? 'Paid' : 'Partial'})`
+                                : createPrevCycleInfo.previousCycle.shortLabel
+                              : 'No prior cycle'}
+                          </div>
+                        </button>
+                      </div>
+                      {createPrevCycleInfo.lockedPayroll && createPrevCycleInfo.previousCycle && (
+                        <div className="flex items-start gap-1.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl px-2.5 py-1.5">
+                          <Lock className="w-3 h-3 shrink-0 mt-0.5" />
+                          <span>
+                            {createPrevCycleInfo.previousCycle.shortLabel} is already{' '}
+                            {createPrevCycleInfo.lockedPayroll.status === 'paid' ? 'Paid' : 'Partially Paid'}. Reverse that payout in Payroll first to settle this advance in the previous month.
+                          </span>
+                        </div>
+                      )}
+                      {assignCycleMode === 'prev_month' &&
+                        createPrevCycleInfo.previousCycle &&
+                        !createPrevCycleInfo.lockedPayroll && (
+                          <div className="text-[10px] font-semibold text-indigo-800 dark:text-indigo-200">
+                            Will keep real payment date ({formatReadableDate(advanceDate)}) with{' '}
+                            <strong>Adjusted in Prev Month</strong> tag and deduct in{' '}
+                            <strong>{createPrevCycleInfo.previousCycle.shortLabel}</strong>.
+                          </div>
+                        )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Remarks / Reason Dropdown + Conditional Specify Input */}
@@ -1578,6 +1836,90 @@ export const AdvancesView: React.FC = () => {
                   </strong>
                 </p>
               </div>
+              {(() => {
+                const editEmp = empMap.get(editingAdvance.employeeId);
+                const editCycleInfo = editEmp
+                  ? getAdvancePreviousCycleOption({
+                      employee: editEmp,
+                      advanceDate: editingAdvance.advanceDate,
+                      settings,
+                      payrolls,
+                    })
+                  : { currentCycle: null, previousCycle: null, lockedPayroll: null };
+                return (
+                  <div className="rounded-2xl bg-[#F5F3FF] dark:bg-indigo-950/30 border border-[#DDD6FE] dark:border-indigo-800/60 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold text-[#4C1D95] dark:text-indigo-200">
+                        Adjust Against Salary Month
+                      </span>
+                      <span className="text-[10px] font-semibold text-indigo-700/80 dark:text-indigo-300">
+                        Keeps real payment date
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditAssignCycleMode('auto')}
+                        className={`px-2.5 py-2 rounded-xl border text-left transition-all ${
+                          editAssignCycleMode === 'auto'
+                            ? 'bg-[#1A85FF] border-[#1A85FF] text-white shadow-xs'
+                            : 'bg-white dark:bg-slate-900 border-[#D4C4FF] dark:border-indigo-800 text-[#0F1F3D] dark:text-slate-200'
+                        }`}
+                      >
+                        <div className="text-[11px] font-extrabold leading-tight">Auto (Current)</div>
+                        <div
+                          className={`text-[9px] mt-0.5 truncate ${
+                            editAssignCycleMode === 'auto'
+                              ? 'text-blue-100'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {editCycleInfo.currentCycle?.shortLabel || 'Same / next unpaid'}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!editCycleInfo.previousCycle || Boolean(editCycleInfo.lockedPayroll)}
+                        onClick={() => setEditAssignCycleMode('prev_month')}
+                        className={`px-2.5 py-2 rounded-xl border text-left transition-all ${
+                          editAssignCycleMode === 'prev_month' && !editCycleInfo.lockedPayroll
+                            ? 'bg-[#6D28D9] border-[#6D28D9] text-white shadow-xs'
+                            : !editCycleInfo.previousCycle || editCycleInfo.lockedPayroll
+                            ? 'bg-slate-100 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-400 cursor-not-allowed'
+                            : 'bg-white dark:bg-slate-900 border-[#D4C4FF] dark:border-indigo-800 text-[#0F1F3D] dark:text-slate-200'
+                        }`}
+                      >
+                        <div className="text-[11px] font-extrabold leading-tight flex items-center gap-1">
+                          {editCycleInfo.lockedPayroll && <Lock className="w-3 h-3 shrink-0" />}
+                          <span>Previous Month</span>
+                        </div>
+                        <div
+                          className={`text-[9px] mt-0.5 truncate ${
+                            editAssignCycleMode === 'prev_month' && !editCycleInfo.lockedPayroll
+                              ? 'text-purple-100'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {editCycleInfo.previousCycle
+                            ? editCycleInfo.lockedPayroll
+                              ? `Locked (${editCycleInfo.lockedPayroll.status === 'paid' ? 'Paid' : 'Partial'})`
+                              : editCycleInfo.previousCycle.shortLabel
+                            : 'No prior cycle'}
+                        </div>
+                      </button>
+                    </div>
+                    {editCycleInfo.lockedPayroll && editCycleInfo.previousCycle && (
+                      <div className="flex items-start gap-1.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl px-2.5 py-1.5">
+                        <Lock className="w-3 h-3 shrink-0 mt-0.5" />
+                        <span>
+                          {editCycleInfo.previousCycle.shortLabel} is already{' '}
+                          {editCycleInfo.lockedPayroll.status === 'paid' ? 'Paid' : 'Partially Paid'}. Reverse that payout first to assign this advance to the previous month.
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               <div className="space-y-2.5">
                 <div>
                   <label className="block text-[11px] font-bold text-[#0F1F3D] dark:text-slate-200 mb-1">

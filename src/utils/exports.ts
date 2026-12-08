@@ -661,13 +661,17 @@ function buildAdvanceReceiptDoc(
 
   // Details Table
   const empCode = employee?.employeeCode || advance.employeeId;
+  const assignedCycleText =
+    advance.adjustedInPreviousMonth && advance.targetPayrollLabel
+      ? `Adjusted in Prev Month (${advance.targetPayrollLabel})`
+      : advance.targetPayrollLabel || 'Auto (Same / Next Unpaid)';
   const bodyRows: [string, string, string, string][] = [
     ['Employee Name', employee?.fullName || advance.employeeName, 'Employee ID', empCode],
     ['Department', employee?.department || '—', 'Designation', employee?.designation || '—'],
     ['Payment Date', formatDateDDMMYYYY(advance.advanceDate), 'Remarks / Reason', advance.reason || 'Salary Advance'],
-    ['Advance Amount', formatINRPlain(advance.amount), 'Monthly Recovery', `${formatINRPlain(advance.monthlyRecoveryAmount)} / mo`],
-    ['Total Recovered', formatINRPlain(advance.recoveredAmount), 'Outstanding Balance', formatINRPlain(advance.outstandingBalance)],
-    ['Status', isSettled ? 'SETTLED / COMPLETED' : 'ACTIVE', 'Recorded By', advance.recordedBy || 'Administrator'],
+    ['Assigned Salary Cycle', assignedCycleText, 'Monthly Recovery', `${formatINRPlain(advance.monthlyRecoveryAmount)} / mo`],
+    ['Advance Amount', formatINRPlain(advance.amount), 'Total Recovered', formatINRPlain(advance.recoveredAmount)],
+    ['Remaining Balance', formatINRPlain(advance.outstandingBalance), 'Status / Recorded By', `${isSettled ? 'SETTLED' : 'ACTIVE'} · ${advance.recordedBy || 'Admin'}`],
   ];
 
   autoTable(doc, {
@@ -737,6 +741,9 @@ export async function shareAdvanceReceipt(params: {
     `-------------------------`,
     `Employee: ${empName} (${empCode})`,
     `Date: ${formatDateDDMMYYYY(advance.advanceDate)}`,
+    ...(advance.adjustedInPreviousMonth && advance.targetPayrollLabel
+      ? [`Salary Cycle: Adjusted in Prev Month (${advance.targetPayrollLabel})`]
+      : []),
     `Reason: ${advance.reason || 'Salary Advance'}`,
     `Advance Paid: ${formatINRPlain(advance.amount)}`,
     `Recovered: ${formatINRPlain(advance.recoveredAmount)}`,

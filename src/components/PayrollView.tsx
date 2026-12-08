@@ -44,7 +44,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import type { Employee, PayrollRecord, PayrollStatus } from '../types/models';
+import type { Employee, PayrollRecord, PayrollStatus, SalaryAdvance } from '../types/models';
 import {
   formatDateDDMMYYYY,
   formatINR,
@@ -57,8 +57,11 @@ import {
   applyPayrollManualAdjustments,
   buildEmployeeCycleSchedules,
   calculatePayrollWithBreakdown,
+  computeAdvanceLedgerSummary,
   computeEmployeePreviousBalance,
   generateEmployeePayrollStatement,
+  isAdvanceAssignedToPeriod,
+  isAdvanceEligibleForPeriod,
   recalculatePayrollStatement,
 } from '../services/payrollService';
 import {
@@ -88,6 +91,7 @@ import { NetSalaryCalculatorModal } from './payroll/NetSalaryCalculatorModal';
 import { BonusIncrementPlannerScreen } from './payroll/BonusIncrementPlannerScreen';
 import { ClearPayrollModal } from './payroll/ClearPayrollModal';
 import { WhatsAppDispatchModal } from './payroll/WhatsAppDispatchModal';
+import { EditAdvanceModal } from './advances/EditAdvanceModal';
 
 type OverviewTab = 'overview' | 'generate' | 'pending' | 'approved' | 'paid';
 type PayrollScreen = 'overview' | 'detail' | 'tools' | 'history' | 'templates' | 'bonus_planner';
@@ -214,6 +218,8 @@ export const PayrollView: React.FC = () => {
   const [reopeningAdvances, setReopeningAdvances] = useState(false);
   const [confirmSettleAdvId, setConfirmSettleAdvId] = useState<string | null>(null);
   const [settlingAdvId, setSettlingAdvId] = useState<string | null>(null);
+  const [reassigningAdvId, setReassigningAdvId] = useState<string | null>(null);
+  const [editingAdvance, setEditingAdvance] = useState<SalaryAdvance | null>(null);
   const [payslipSetupOpen, setPayslipSetupOpen] = useState(false);
   const [netCalcOpen, setNetCalcOpen] = useState(false);
   const [whatsappQueueOpen, setWhatsappQueueOpen] = useState(false);
@@ -551,13 +557,15 @@ export const PayrollView: React.FC = () => {
           (b.clientUpdatedAt || 0) - (a.clientUpdatedAt || 0)
       );
     const empPeriodAdvances = empAllAdvances.filter(
-      (a) => a.advanceDate >= cycleStart && a.advanceDate <= cycleEnd
+      (a) =>
+        (a.advanceDate >= cycleStart && a.advanceDate <= cycleEnd) ||
+        isAdvanceAssignedToPeriod(a, cycleStart, cycleEnd)
     );
     const empActiveAdvances = empAllAdvances.filter(
       (a) => a.status === 'active' && a.outstandingBalance > 0
     );
-    const empEligibleActiveAdvances = empActiveAdvances.filter(
-      (a) => !a.advanceDate || a.advanceDate <= cycleEnd
+    const empEligibleActiveAdvances = empActiveAdvances.filter((a) =>
+      isAdvanceEligibleForPeriod(a, cycleStart, cycleEnd)
     );
     const empActiveAdvancesTotal =
       Math.round(empActiveAdvances.reduce((sum, a) => sum + a.outstandingBalance, 0) * 100) / 100;
@@ -578,10 +586,14 @@ export const PayrollView: React.FC = () => {
           return sum + reopenable;
         }, 0) * 100
       ) / 100;
-    const empTotalAdvancesGiven =
-      Math.round(empAllAdvances.reduce((sum, a) => sum + a.amount, 0) * 100) / 100;
-    const empTotalAdvancesRecovered =
-      Math.round(empAllAdvances.reduce((sum, a) => sum + a.recoveredAmount, 0) * 100) / 100;
+    const empAdvanceLedger = computeAdvanceLedgerSummary({
+      advances: empAllAdvances,
+      employeeId: employee.id,
+      payrollStartDate: cycleStart,
+      payrollEndDate: cycleEnd,
+    });
+    const empTotalAdvancesGiven = empAdvanceLedger.totalGiven;
+    const empTotalAdvancesRecovered = empAdvanceLedger.totalRecovered;
     const empPeriodAdvancesTotal =
       Math.round(empPeriodAdvances.reduce((sum, a) => sum + a.amount, 0) * 100) / 100;
 
@@ -696,6 +708,7 @@ export const PayrollView: React.FC = () => {
       empEligibleActiveAdvancesTotal,
       empSettledPeriodAdvances,
       empReopenablePeriodAmount,
+      empAdvanceLedger,
       empTotalAdvancesGiven,
       empTotalAdvancesRecovered,
       empPeriodAdvancesTotal,
@@ -1212,6 +1225,17 @@ export const PayrollView: React.FC = () => {
 
     return (
       <>
+        {editingAdvance && (
+          <EditAdvanceModal
+            advance={editingAdvance}
+            employee={
+              detailContext?.employee?.id === editingAdvance.employeeId
+                ? detailContext.employee
+                : employees.find((e) => e.id === editingAdvance.employeeId)
+            }
+            onClose={() => setEditingAdvance(null)}
+          />
+        )}
         {bilingualDigestTarget && (
           <BilingualDigestModal
             payroll={bilingualDigestTarget.payroll}
@@ -1499,6 +1523,7 @@ export const PayrollView: React.FC = () => {
       empEligibleActiveAdvancesTotal,
       empSettledPeriodAdvances,
       empReopenablePeriodAmount,
+      empAdvanceLedger,
       empTotalAdvancesGiven,
       empTotalAdvancesRecovered,
       empPeriodAdvancesTotal,
@@ -2800,22 +2825,45 @@ export const PayrollView: React.FC = () => {
 
           {empAllAdvances.length > 0 ? (
             <>
-              {/* 3 Compact Summary Tiles */}
-              <div className="grid grid-cols-3 gap-2 text-xs">
+              {/* 4-Part Advance Ledger Tiles (2x2 on mobile, 4-col on desktop) */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                 <div className="rounded-2xl bg-[#FFF6CC] dark:bg-amber-950/40 p-2.5">
-                  <div className="text-[10px] font-bold text-amber-900/80 dark:text-amber-300">
-                    Total Given
+                  <div className="text-[10px] font-bold text-amber-900/80 dark:text-amber-300 truncate">
+                    Advance Given
                   </div>
                   <div className="font-display tabular-nums text-sm font-extrabold text-slate-900 dark:text-white mt-0.5 truncate">
                     {formatINR(empTotalAdvancesGiven)}
                   </div>
+                  <div className="text-[9px] font-semibold text-amber-900/70 dark:text-amber-300/80 truncate mt-0.5">
+                    {empAdvanceLedger.givenInCycle > 0
+                      ? `${formatINR(empAdvanceLedger.givenInCycle)} in cycle`
+                      : 'Cash / bank total'}
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-[#F1ECFF] dark:bg-indigo-950/45 p-2.5">
+                  <div className="text-[10px] font-bold text-indigo-900/80 dark:text-indigo-300 truncate">
+                    Assigned to Cycle
+                  </div>
+                  <div className="font-display tabular-nums text-sm font-extrabold text-indigo-800 dark:text-indigo-200 mt-0.5 truncate">
+                    {formatINR(empAdvanceLedger.assignedToCycle)}
+                  </div>
+                  <div className="text-[9px] font-semibold text-indigo-800/75 dark:text-indigo-300/80 truncate mt-0.5">
+                    {empAdvanceLedger.assignedPrevMonthCount > 0
+                      ? `Incl. ${formatINR(empAdvanceLedger.assignedPrevMonthTotal)} prev-mo`
+                      : 'This salary month'}
+                  </div>
                 </div>
                 <div className="rounded-2xl bg-[#E2FDE9] dark:bg-emerald-950/40 p-2.5">
-                  <div className="text-[10px] font-bold text-emerald-900/80 dark:text-emerald-300">
-                    Recovered
+                  <div className="text-[10px] font-bold text-emerald-900/80 dark:text-emerald-300 truncate">
+                    Deducted (Salary)
                   </div>
                   <div className="font-display tabular-nums text-sm font-extrabold text-emerald-700 dark:text-emerald-300 mt-0.5 truncate">
-                    {formatINR(empTotalAdvancesRecovered)}
+                    {formatINR(empAdvanceLedger.deductedFromSalary)}
+                  </div>
+                  <div className="text-[9px] font-semibold text-emerald-800/75 dark:text-emerald-300/80 truncate mt-0.5">
+                    {empAdvanceLedger.manualRepaid > 0
+                      ? `+ ${formatINR(empAdvanceLedger.manualRepaid)} cash repaid`
+                      : `Total rec: ${formatINR(empTotalAdvancesRecovered)}`}
                   </div>
                 </div>
                 <div
@@ -2826,13 +2874,13 @@ export const PayrollView: React.FC = () => {
                   }`}
                 >
                   <div
-                    className={`text-[10px] font-bold ${
+                    className={`text-[10px] font-bold truncate ${
                       empActiveAdvancesTotal > 0
                         ? 'text-rose-900/80 dark:text-rose-300'
                         : 'text-sky-900/80 dark:text-sky-300'
                     }`}
                   >
-                    Outstanding
+                    Remaining Bal
                   </div>
                   <div
                     className={`font-display tabular-nums text-sm font-extrabold mt-0.5 truncate ${
@@ -2842,6 +2890,9 @@ export const PayrollView: React.FC = () => {
                     }`}
                   >
                     {formatINR(empActiveAdvancesTotal)}
+                  </div>
+                  <div className="text-[9px] font-semibold text-slate-600/80 dark:text-slate-400 truncate mt-0.5">
+                    {empActiveAdvances.length} active
                   </div>
                 </div>
               </div>
@@ -2936,14 +2987,22 @@ export const PayrollView: React.FC = () => {
                   {visibleEmployeeAdvances.map((adv) => {
                     const isInCurrentPeriod =
                       adv.advanceDate >= cycleStart && adv.advanceDate <= cycleEnd;
+                    const isAssignedHere = isAdvanceAssignedToPeriod(adv, cycleStart, cycleEnd);
+                    const isDatedAfterCycle = Boolean(adv.advanceDate && adv.advanceDate > cycleEnd);
+                    const isPayrollPaidOrPartial = Boolean(
+                      record && (record.status === 'paid' || record.status === 'partially_paid')
+                    );
                     const isActiveAdv = adv.status === 'active' && adv.outstandingBalance > 0;
                     const isConfirmingSettle = confirmSettleAdvId === adv.id;
                     const isSettlingThis = settlingAdvId === adv.id;
+                    const isReassigningThis = reassigningAdvId === adv.id;
                     return (
                       <div
                         key={adv.id}
                         className={`rounded-2xl border px-3 py-2.5 text-xs space-y-1.5 ${
-                          isActiveAdv
+                          isAssignedHere && isDatedAfterCycle
+                            ? 'bg-indigo-50/75 dark:bg-indigo-950/30 border-indigo-200/80 dark:border-indigo-800/60'
+                            : isActiveAdv
                             ? 'bg-amber-50/70 dark:bg-amber-950/25 border-amber-200/80 dark:border-amber-800/60'
                             : 'bg-slate-50/80 dark:bg-slate-800/50 border-slate-100 dark:border-slate-800'
                         }`}
@@ -2955,11 +3014,19 @@ export const PayrollView: React.FC = () => {
                                 <Calendar className="w-3 h-3 text-amber-600 shrink-0" />
                                 <span>{formatShortDate(adv.advanceDate)}</span>
                               </span>
-                              {isInCurrentPeriod && (
+                              {isAssignedHere && (adv.adjustedInPreviousMonth || isDatedAfterCycle) ? (
+                                <span className="px-1.5 py-0.2 rounded-md bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-200 text-[10px] font-extrabold">
+                                  Adjusted in Prev Month
+                                </span>
+                              ) : isInCurrentPeriod ? (
                                 <span className="px-1.5 py-0.2 rounded-md bg-blue-100 dark:bg-blue-950/70 text-[#0052CC] dark:text-sky-300 text-[10px] font-bold">
                                   This Period
                                 </span>
-                              )}
+                              ) : adv.adjustedInPreviousMonth && adv.targetPayrollLabel ? (
+                                <span className="px-1.5 py-0.2 rounded-md bg-indigo-100 dark:bg-indigo-950/70 text-indigo-800 dark:text-indigo-200 text-[10px] font-bold">
+                                  Adjusted in Prev Month · {adv.targetPayrollLabel}
+                                </span>
+                              ) : null}
                               <span
                                 className={`px-1.5 py-0.2 rounded-md text-[10px] font-bold ${
                                   isActiveAdv
@@ -2986,7 +3053,7 @@ export const PayrollView: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-700/60 text-[11px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-700/60 text-[11px]">
                           <div className="text-slate-600 dark:text-slate-300 font-medium">
                             <span>Recovered: </span>
                             <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
@@ -3000,7 +3067,7 @@ export const PayrollView: React.FC = () => {
                                 </span>
                               )}
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
                             <span
                               className={`font-mono font-bold ${
                                 isActiveAdv
@@ -3010,6 +3077,98 @@ export const PayrollView: React.FC = () => {
                             >
                               {isActiveAdv ? `Bal: ${formatINR(adv.outstandingBalance)}` : 'Bal: ₹0'}
                             </span>
+
+                            {/* Cross-month assignment action for active advances paid AFTER this cycle ended */}
+                            {isActiveAdv && isDatedAfterCycle && canManageAdvances && (
+                              isPayrollPaidOrPartial ? (
+                                <span
+                                  title="Reverse this paid salary payout first to adjust newer advances into this month."
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-[10px] font-bold"
+                                >
+                                  <Lock className="w-2.5 h-2.5 shrink-0" />
+                                  <span>Paid — reverse first</span>
+                                </span>
+                              ) : isAssignedHere ? (
+                                <button
+                                  type="button"
+                                  disabled={isReassigningThis}
+                                  onClick={async () => {
+                                    setReassigningAdvId(adv.id);
+                                    try {
+                                      await saveAdvance(
+                                        {
+                                          ...adv,
+                                          targetPayrollStartDate: '',
+                                          targetPayrollEndDate: '',
+                                          targetPayrollLabel: '',
+                                          adjustedInPreviousMonth: false,
+                                          adminEmails: getAdminEmailsList(),
+                                          clientUpdatedAt: Date.now(),
+                                        },
+                                        false
+                                      );
+                                      if (record && !isPayrollEditableStatus(record.status)) {
+                                        notify(
+                                          'Moved advance back to Auto. Unlock/recalculate this approved payroll if you want to remove its deduction.',
+                                          'info'
+                                        );
+                                      }
+                                    } finally {
+                                      setReassigningAdvId(null);
+                                    }
+                                  }}
+                                  className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 text-[10px] font-bold transition-colors disabled:opacity-60"
+                                >
+                                  {isReassigningThis ? 'Updating…' : 'Move Back to Auto'}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isReassigningThis}
+                                  onClick={async () => {
+                                    setReassigningAdvId(adv.id);
+                                    try {
+                                      const periodLabel = formatCompactPeriod(cycleStart, cycleEnd);
+                                      await saveAdvance(
+                                        {
+                                          ...adv,
+                                          targetPayrollStartDate: cycleStart,
+                                          targetPayrollEndDate: cycleEnd,
+                                          targetPayrollLabel: periodLabel,
+                                          adjustedInPreviousMonth: true,
+                                          adminEmails: getAdminEmailsList(),
+                                          clientUpdatedAt: Date.now(),
+                                        },
+                                        false
+                                      );
+                                      if (record && !isPayrollEditableStatus(record.status)) {
+                                        notify(
+                                          `Advance assigned to ${periodLabel}. Unlock/recalculate this approved payroll to deduct it here.`,
+                                          'info'
+                                        );
+                                      }
+                                    } finally {
+                                      setReassigningAdvId(null);
+                                    }
+                                  }}
+                                  className="px-2 py-0.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold transition-colors disabled:opacity-60"
+                                >
+                                  {isReassigningThis ? 'Assigning…' : 'Include in This Month'}
+                                </button>
+                              )
+                            )}
+
+                            {canManageAdvances && !isConfirmingSettle && (
+                              <button
+                                type="button"
+                                onClick={() => setEditingAdvance(adv)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-[#CFE0F7] dark:border-slate-700 text-[#1D4ED8] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-800 text-[10px] font-bold transition-colors"
+                              >
+                                <Edit3 className="w-2.5 h-2.5 shrink-0" />
+                                <span>Edit</span>
+                              </button>
+                            )}
+
                             {isActiveAdv && canManageAdvances && !isConfirmingSettle && (
                               <button
                                 type="button"

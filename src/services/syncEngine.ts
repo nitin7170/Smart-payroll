@@ -255,6 +255,102 @@ export function sanitizeEmployeeRecord(
   return sanitized;
 }
 
+const VALID_ADVANCE_STATUSES = new Set(['active', 'settled']);
+const VALID_ADVANCE_APPROVAL_STATUSES = new Set(['pending', 'approved', 'rejected']);
+
+export function sanitizeAdvanceRecord(
+  raw: Partial<SalaryAdvance> & Record<string, unknown>,
+  docIdOverride?: string,
+  fallbackAdminEmails: string[] = []
+): SalaryAdvance {
+  const todayISO = new Date().toISOString().slice(0, 10);
+  const cleanId = safeNonEmptyStr(docIdOverride || raw.id, 128, 'ADV-1').replace(
+    /[^a-zA-Z0-9_-]/g,
+    '_'
+  );
+  const employeeId = safeNonEmptyStr(raw.employeeId, 64, 'EMP-001').replace(
+    /[^a-zA-Z0-9_-]/g,
+    '_'
+  );
+  const advanceDate = safeNonEmptyStr(raw.advanceDate, 15, todayISO);
+  const amount = Math.max(1, Math.round(safeNum(raw.amount, 1, 1)));
+  const recoveredAmount = Math.round(safeNum(raw.recoveredAmount, 0, 0, amount));
+  const outstandingBalance = Math.round(
+    safeNum(
+      raw.outstandingBalance !== undefined ? raw.outstandingBalance : amount - recoveredAmount,
+      Math.max(0, amount - recoveredAmount),
+      0,
+      amount
+    )
+  );
+  const monthlyRecoveryAmount = Math.round(safeNum(raw.monthlyRecoveryAmount, amount, 0));
+  const statusRaw = String(raw.status || (outstandingBalance <= 0 ? 'settled' : 'active'));
+  const status: SalaryAdvance['status'] = (
+    VALID_ADVANCE_STATUSES.has(statusRaw) ? statusRaw : outstandingBalance <= 0 ? 'settled' : 'active'
+  ) as SalaryAdvance['status'];
+
+  const rawAdminEmails = Array.isArray(raw.adminEmails)
+    ? raw.adminEmails.filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
+    : [];
+  const adminEmails = Array.from(
+    new Set([BOOTSTRAPPED_SUPER_ADMIN_EMAIL, ...fallbackAdminEmails, ...rawAdminEmails])
+  )
+    .filter((e) => typeof e === 'string' && e.trim().length > 0)
+    .slice(0, 10);
+
+  const sanitized: SalaryAdvance = {
+    id: cleanId,
+    employeeId,
+    employeeName: safeNonEmptyStr(raw.employeeName, 120, employeeId),
+    employeeUid: safeStr(raw.employeeUid, 128).trim(),
+    advanceDate,
+    amount,
+    monthlyRecoveryAmount,
+    recoveredAmount,
+    outstandingBalance,
+    reason: safeNonEmptyStr(raw.reason, 300, 'Salary Advance'),
+    status,
+    recordedBy: safeNonEmptyStr(raw.recordedBy, 120, 'Admin'),
+    adminEmails,
+    clientUpdatedAt: safeNum(raw.clientUpdatedAt, Date.now(), 0),
+  };
+
+  if (raw.approvalStatus !== undefined) {
+    const asRaw = String(raw.approvalStatus || '');
+    if (VALID_ADVANCE_APPROVAL_STATUSES.has(asRaw)) {
+      sanitized.approvalStatus = asRaw as SalaryAdvance['approvalStatus'];
+    }
+  }
+  if (raw.approvedBy !== undefined) {
+    sanitized.approvedBy = safeStr(raw.approvedBy, 120).trim();
+  }
+  if (Array.isArray(raw.repaymentHistory)) {
+    sanitized.repaymentHistory = raw.repaymentHistory
+      .filter((entry) => Boolean(entry && typeof entry === 'object' && !Array.isArray(entry)))
+      .slice(-30) as SalaryAdvance['repaymentHistory'];
+  }
+
+  const targetStart = safeStr(raw.targetPayrollStartDate, 15).trim();
+  const targetEnd = safeStr(raw.targetPayrollEndDate, 15).trim();
+  const targetLabel = safeStr(raw.targetPayrollLabel, 40).trim();
+  if (raw.targetPayrollStartDate !== undefined || targetStart) {
+    sanitized.targetPayrollStartDate = targetStart;
+  }
+  if (raw.targetPayrollEndDate !== undefined || targetEnd) {
+    sanitized.targetPayrollEndDate = targetEnd;
+  }
+  if (raw.targetPayrollLabel !== undefined || targetLabel) {
+    sanitized.targetPayrollLabel = targetLabel;
+  }
+  if (raw.adjustedInPreviousMonth !== undefined || targetEnd) {
+    sanitized.adjustedInPreviousMonth = Boolean(
+      targetEnd ? advanceDate > targetEnd : raw.adjustedInPreviousMonth
+    );
+  }
+
+  return sanitized;
+}
+
 export async function recordAuditLog(params: {
   action: string;
   entityType: string;
@@ -433,7 +529,9 @@ async function runFlushPass(): Promise<SyncRunResult> {
       const payload: Record<string, unknown> =
         item.collection === 'employees'
           ? (sanitizeEmployeeRecord(rawPayload, item.docId) as unknown as Record<string, unknown>)
-          : rawPayload;
+          : item.collection === 'advances'
+            ? (sanitizeAdvanceRecord(rawPayload, item.docId) as unknown as Record<string, unknown>)
+            : rawPayload;
       if (remoteSnap && remoteSnap.exists()) {
         const remoteData = remoteSnap.data() as Record<string, unknown>;
         const remoteClientTs = Number(remoteData.clientUpdatedAt || 0);

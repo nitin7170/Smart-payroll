@@ -465,6 +465,12 @@ export interface SalaryAdvance {
   approvalStatus?: ApprovalStatus;
   approvedBy?: string;
   repaymentHistory?: AdvanceRepaymentEntry[];
+  /** Explicit salary cycle assignment (YYYY-MM-DD). Empty/undefined means Auto (same/next unpaid cycle). */
+  targetPayrollStartDate?: string;
+  targetPayrollEndDate?: string;
+  targetPayrollLabel?: string;
+  /** True when advanceDate > targetPayrollEndDate (cash given in a later month, assigned to previous salary cycle). */
+  adjustedInPreviousMonth?: boolean;
   recordedBy: string;
   adminEmails: string[];
   clientUpdatedAt: number;
