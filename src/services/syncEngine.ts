@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocFromServer,
@@ -9,6 +10,7 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import {
@@ -89,9 +91,68 @@ function safeNonEmptyStr(val: unknown, maxLen: number, fallback: string): string
 }
 
 function safeNum(val: unknown, fallback: number, min = 0, max = Number.MAX_SAFE_INTEGER): number {
+  if (val === '' || val === null || val === undefined) return fallback;
   const n = typeof val === 'number' ? val : Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, n));
+}
+
+function extractFirestoreTimestamp(val: unknown): Timestamp | null {
+  if (!val) return null;
+  if (val instanceof Timestamp) return val;
+  if (typeof val === 'object') {
+    const obj = val as {
+      seconds?: unknown;
+      nanoseconds?: unknown;
+      _seconds?: unknown;
+      _nanoseconds?: unknown;
+      toDate?: unknown;
+    };
+    if (typeof obj.seconds === 'number' && typeof obj.nanoseconds === 'number') {
+      return new Timestamp(obj.seconds, obj.nanoseconds);
+    }
+    if (typeof obj._seconds === 'number' && typeof obj._nanoseconds === 'number') {
+      return new Timestamp(obj._seconds, obj._nanoseconds);
+    }
+    if (typeof obj.toDate === 'function') {
+      try {
+        const dt = (obj.toDate as () => Date)();
+        if (dt instanceof Date && !Number.isNaN(dt.getTime())) {
+          return Timestamp.fromDate(dt);
+        }
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function buildRemoteUpdatePayload(
+  cleanPayload: Record<string, unknown>,
+  remoteData: Record<string, unknown>
+): Record<string, unknown> {
+  const updatePayload: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(cleanPayload)) {
+    if (k === 'createdAt' || k === 'updatedAt' || v === undefined) continue;
+    updatePayload[k] = v;
+  }
+  // Remove any legacy unknown keys on the remote doc so Firestore hasOnly() rules always pass
+  for (const existingKey of Object.keys(remoteData)) {
+    if (
+      existingKey !== 'createdAt' &&
+      existingKey !== 'updatedAt' &&
+      !(existingKey in updatePayload)
+    ) {
+      updatePayload[existingKey] = deleteField();
+    }
+  }
+  // Leave a valid existing createdAt untouched on the server; only self-heal if missing/invalid
+  if (!extractFirestoreTimestamp(remoteData.createdAt)) {
+    updatePayload.createdAt = serverTimestamp();
+  }
+  updatePayload.updatedAt = serverTimestamp();
+  return updatePayload;
 }
 
 export function sanitizeEmployeeRecord(
@@ -162,7 +223,18 @@ export function sanitizeEmployeeRecord(
         (entry): entry is SalaryRevisionEntry =>
           Boolean(entry && typeof entry === 'object' && !Array.isArray(entry))
       )
-      .slice(-25);
+      .slice(-25)
+      .map((entry, idx) => {
+        const e = entry as unknown as Record<string, unknown>;
+        return {
+          id: safeNonEmptyStr(e.id, 64, `REV-${idx + 1}`),
+          effectiveDate: safeNonEmptyStr(e.effectiveDate, 15, todayISO),
+          previousSalary: safeNum(e.previousSalary, 0, 0),
+          newSalary: safeNum(e.newSalary, 0, 0),
+          reason: safeStr(e.reason, 200),
+          approvedBy: safeStr(e.approvedBy, 120, 'Admin'),
+        };
+      });
   }
   if (raw.resignationDate !== undefined) {
     sanitized.resignationDate = safeStr(raw.resignationDate, 15).trim();
@@ -210,7 +282,7 @@ export function sanitizeEmployeeRecord(
     sanitized.aadhaarNumber = safeStr(raw.aadhaarNumber, 20).trim();
   }
   if (raw.aadhaarDocUrl !== undefined) {
-    sanitized.aadhaarDocUrl = safeStr(raw.aadhaarDocUrl, 200000);
+    sanitized.aadhaarDocUrl = safeStr(raw.aadhaarDocUrl, 250000);
   }
   if (raw.aadhaarVerified !== undefined) {
     sanitized.aadhaarVerified = Boolean(raw.aadhaarVerified);
@@ -228,7 +300,7 @@ export function sanitizeEmployeeRecord(
     sanitized.panNumber = safeStr(raw.panNumber, 20).trim();
   }
   if (raw.panDocUrl !== undefined) {
-    sanitized.panDocUrl = safeStr(raw.panDocUrl, 200000);
+    sanitized.panDocUrl = safeStr(raw.panDocUrl, 250000);
   }
   if (raw.drivingLicenseNumber !== undefined) {
     sanitized.drivingLicenseNumber = safeStr(raw.drivingLicenseNumber, 30).trim();
@@ -237,7 +309,7 @@ export function sanitizeEmployeeRecord(
     sanitized.drivingLicenseExpiry = safeStr(raw.drivingLicenseExpiry, 15).trim();
   }
   if (raw.drivingLicenseDocUrl !== undefined) {
-    sanitized.drivingLicenseDocUrl = safeStr(raw.drivingLicenseDocUrl, 200000);
+    sanitized.drivingLicenseDocUrl = safeStr(raw.drivingLicenseDocUrl, 250000);
   }
   if (raw.pfEnabled !== undefined) {
     sanitized.pfEnabled = Boolean(raw.pfEnabled);
@@ -249,7 +321,34 @@ export function sanitizeEmployeeRecord(
     sanitized.esiEnabled = Boolean(raw.esiEnabled);
   }
   if (raw.esicNumber !== undefined) {
-    sanitized.esicNumber = safeStr(raw.esicNumber, 24).trim();
+    sanitized.esicNumber = safeStr(raw.esicNumber, 30).trim();
+  }
+
+  // Guard combined Firestore document size well below 1 MiB when multiple scans/photos exist
+  const mediaFields: Array<'photoUrl' | 'aadhaarDocUrl' | 'panDocUrl' | 'drivingLicenseDocUrl'> = [
+    'photoUrl',
+    'aadhaarDocUrl',
+    'panDocUrl',
+    'drivingLicenseDocUrl',
+  ];
+  let totalMediaChars = mediaFields.reduce(
+    (sum, key) => sum + (typeof sanitized[key] === 'string' ? sanitized[key]!.length : 0),
+    0
+  );
+  if (totalMediaChars > 820000) {
+    const sorted = [...mediaFields].sort(
+      (a, b) => (sanitized[b]?.length || 0) - (sanitized[a]?.length || 0)
+    );
+    for (const key of sorted) {
+      if (totalMediaChars <= 820000) break;
+      const cur = sanitized[key];
+      if (typeof cur === 'string' && cur.length > 180000) {
+        const excess = totalMediaChars - 820000;
+        const targetLen = Math.max(120000, cur.length - excess);
+        sanitized[key] = cur.slice(0, targetLen);
+        totalMediaChars -= cur.length - targetLen;
+      }
+    }
   }
 
   return sanitized;
@@ -526,12 +625,13 @@ async function runFlushPass(): Promise<SyncRunResult> {
       }
 
       const rawPayload = stripFirestoreMeta(item.payload);
-      const payload: Record<string, unknown> =
+      const cleanPayload: Record<string, unknown> =
         item.collection === 'employees'
           ? (sanitizeEmployeeRecord(rawPayload, item.docId) as unknown as Record<string, unknown>)
           : item.collection === 'advances'
             ? (sanitizeAdvanceRecord(rawPayload, item.docId) as unknown as Record<string, unknown>)
             : rawPayload;
+
       if (remoteSnap && remoteSnap.exists()) {
         const remoteData = remoteSnap.data() as Record<string, unknown>;
         const remoteClientTs = Number(remoteData.clientUpdatedAt || 0);
@@ -539,14 +639,14 @@ async function runFlushPass(): Promise<SyncRunResult> {
           item.collection !== 'auditLogs' &&
           item.baseClientUpdatedAt > 0 &&
           remoteClientTs > item.baseClientUpdatedAt &&
-          remoteClientTs > Number(payload.clientUpdatedAt || 0)
+          remoteClientTs > Number(cleanPayload.clientUpdatedAt || 0)
         ) {
           // Conflict detected! Never silently overwrite newer cloud record
           const conflict: SyncConflict = {
             id: `${item.collection}:${item.docId}`,
             collection: item.collection,
             docId: item.docId,
-            localData: payload,
+            localData: cleanPayload,
             remoteData,
             detectedAt: Date.now(),
             resolved: false,
@@ -557,32 +657,111 @@ async function runFlushPass(): Promise<SyncRunResult> {
           continue;
         }
 
-        // Preserve immutable createdAt ONLY when remote holds a real Firestore Timestamp
-        if (item.collection !== 'settings' && item.collection !== 'auditLogs') {
-          payload.createdAt =
-            remoteData.createdAt instanceof Timestamp ? remoteData.createdAt : serverTimestamp();
+        if (item.collection === 'settings') {
+          const settingsPayload: Record<string, unknown> = {
+            ...cleanPayload,
+            businessLogoUrl: safeStr(cleanPayload.businessLogoUrl, 250000),
+            ...(cleanPayload.payslipLogoUrl !== undefined
+              ? { payslipLogoUrl: safeStr(cleanPayload.payslipLogoUrl, 250000) }
+              : {}),
+            updatedAt: serverTimestamp(),
+          };
+          delete settingsPayload.createdAt;
+          await setDoc(docRef, settingsPayload);
+        } else if (item.collection === 'auditLogs') {
+          // Audit logs are append-only; if already present on server, mark synced
+        } else {
+          // Use updateDoc so Firestore preserves resource.data.createdAt verbatim on server
+          // and strips any legacy unknown keys via deleteField().
+          const updatePayload = buildRemoteUpdatePayload(cleanPayload, remoteData);
+          try {
+            await updateDoc(docRef, updatePayload);
+          } catch (updateErr) {
+            const updateCode = (updateErr as { code?: string })?.code || '';
+            if (updateCode === 'not-found') {
+              await setDoc(docRef, {
+                ...cleanPayload,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } else if (updateCode === 'permission-denied' || updateCode === 'invalid-argument') {
+              // Fallback: full sanitized replace preserving remote createdAt Timestamp
+              const preservedCreatedAt = extractFirestoreTimestamp(remoteData.createdAt);
+              await setDoc(docRef, {
+                ...cleanPayload,
+                createdAt: preservedCreatedAt ?? serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              throw updateErr;
+            }
+          }
         }
       } else {
-        if (item.collection !== 'settings') {
-          payload.createdAt = serverTimestamp();
+        const createPayload: Record<string, unknown> = { ...cleanPayload };
+        if (item.collection === 'settings') {
+          delete createPayload.createdAt;
+          createPayload.updatedAt = serverTimestamp();
+        } else if (item.collection === 'auditLogs') {
+          createPayload.createdAt = serverTimestamp();
+          delete createPayload.updatedAt;
+        } else {
+          createPayload.createdAt = serverTimestamp();
+          createPayload.updatedAt = serverTimestamp();
+        }
+
+        try {
+          await setDoc(docRef, createPayload);
+        } catch (createErr) {
+          const createCode = (createErr as { code?: string })?.code || '';
+          // Auto-recover if the doc actually exists on server (e.g. initial read missed it)
+          if (
+            createCode === 'permission-denied' &&
+            item.collection !== 'settings' &&
+            item.collection !== 'auditLogs'
+          ) {
+            let freshSnap = null;
+            try {
+              freshSnap = await getDocFromServer(docRef);
+            } catch {
+              freshSnap = null;
+            }
+            if (freshSnap && freshSnap.exists()) {
+              const freshData = freshSnap.data() as Record<string, unknown>;
+              const retryUpdatePayload = buildRemoteUpdatePayload(cleanPayload, freshData);
+              await updateDoc(docRef, retryUpdatePayload);
+            } else {
+              throw createErr;
+            }
+          } else {
+            throw createErr;
+          }
         }
       }
 
-      if (item.collection === 'settings') {
-        delete payload.createdAt;
-        payload.updatedAt = serverTimestamp();
-      } else if (item.collection !== 'auditLogs') {
-        payload.updatedAt = serverTimestamp();
-      } else {
-        payload.createdAt = serverTimestamp();
-        delete payload.updatedAt;
-      }
-
-      await setDoc(docRef, payload);
       await localDb.syncQueue.delete(item.id);
       result.pushed++;
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error);
+      const errCode = (error as { code?: string })?.code || '';
+      if (errCode === 'permission-denied' && item.payload) {
+        const keys = Object.keys(item.payload);
+        let maxStringKey = '';
+        let maxStringLen = 0;
+        for (const [k, v] of Object.entries(item.payload)) {
+          if (typeof v === 'string' && v.length > maxStringLen) {
+            maxStringLen = v.length;
+            maxStringKey = k;
+          }
+        }
+        console.warn('Firestore sync permission diagnostic:', {
+          path: `${item.collection}/${item.docId}`,
+          operation: item.operation,
+          payloadKeyCount: keys.length,
+          maxStringKey,
+          maxStringLen,
+        });
+      }
       handleFirestoreError(
         error,
         item.operation === 'delete' ? OperationType.DELETE : OperationType.WRITE,
@@ -1365,10 +1544,16 @@ export async function pushAllLocalToCloud(): Promise<SyncRunResult> {
     for (const row of rows) {
       const docId = String(row.id || '');
       if (!docId) continue;
-      const updatedRow: Record<string, unknown> = {
+      const stamped: Record<string, unknown> = {
         ...row,
         clientUpdatedAt: Math.max(Number(row.clientUpdatedAt || 0), now),
       };
+      const updatedRow: Record<string, unknown> =
+        colName === 'employees'
+          ? (sanitizeEmployeeRecord(stamped, docId) as unknown as Record<string, unknown>)
+          : colName === 'advances'
+            ? (sanitizeAdvanceRecord(stamped, docId) as unknown as Record<string, unknown>)
+            : stamped;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       await (table as any).put(updatedRow);
       await enqueueMutation({

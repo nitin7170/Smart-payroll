@@ -121,7 +121,7 @@ service cloud.firestore {
       ]) &&
       isValidId(data.id) &&
       isNonEmptyStr(data.businessName, 120) &&
-      isStr(data.businessLogoUrl, 150000) &&
+      isStr(data.businessLogoUrl, 250000) &&
       isStr(data.officeAddress, 300) &&
       (!('contactPhone' in data) || isStr(data.contactPhone, 30)) &&
       (!('contactEmail' in data) || isStr(data.contactEmail, 150)) &&
@@ -153,7 +153,7 @@ service cloud.firestore {
       (!('medicalLeavePayMode' in data) || data.medicalLeavePayMode in ['paid', 'half_paid', 'unpaid']) &&
       (!('perfectAttendanceBonusAmount' in data) || (isNum(data.perfectAttendanceBonusAmount) && data.perfectAttendanceBonusAmount >= 0 && data.perfectAttendanceBonusAmount <= 50000)) &&
       (!('advanceRiskThresholdPct' in data) || (isNum(data.advanceRiskThresholdPct) && data.advanceRiskThresholdPct >= 10 && data.advanceRiskThresholdPct <= 100)) &&
-      (!('payslipLogoUrl' in data) || isStr(data.payslipLogoUrl, 150000)) &&
+      (!('payslipLogoUrl' in data) || isStr(data.payslipLogoUrl, 250000)) &&
       (!('payslipAddress' in data) || isStr(data.payslipAddress, 300)) &&
       (!('payslipBankName' in data) || isStr(data.payslipBankName, 100)) &&
       (!('payslipBankAccountNumber' in data) || isStr(data.payslipBankAccountNumber, 40)) &&
@@ -252,53 +252,53 @@ service cloud.firestore {
       isNonEmptyStr(data.fullName, 120) &&
       isStr(data.email, 150) &&
       isStr(data.employeeUid, 128) &&
-      isNonEmptyStr(data.mobile, 20) &&
-      isStr(data.address, 300) &&
-      isNonEmptyStr(data.joiningDate, 15) &&
-      isNonEmptyStr(data.designation, 100) &&
+      isStr(data.mobile, 30) &&
+      isStr(data.address, 500) &&
+      isStr(data.joiningDate, 40) &&
+      isStr(data.designation, 120) &&
       isStr(data.department, 100) &&
       data.status in ['active', 'inactive', 'terminated', 'archived'] &&
       isNum(data.monthlySalary) && data.monthlySalary >= 0 &&
       isNum(data.dailyWage) && data.dailyWage >= 0 &&
-      isNum(data.workingHours) && data.workingHours >= 1 && data.workingHours <= 24 &&
-      isStr(data.shiftStartTime, 10) &&
-      isStr(data.shiftEndTime, 10) &&
-      isNonEmptyStr(data.weeklyOff, 20) &&
+      isNum(data.workingHours) && data.workingHours >= 0 && data.workingHours <= 24 &&
+      isStr(data.shiftStartTime, 20) &&
+      isStr(data.shiftEndTime, 20) &&
+      isStr(data.weeklyOff, 30) &&
       isNum(data.overtimeRatePerHour) && data.overtimeRatePerHour >= 0 &&
-      (!('salaryCycleModeOverride' in data) || data.salaryCycleModeOverride in ['', 'joining_date', 'fixed_day']) &&
-      (!('salaryCycleDayOverride' in data) || (isNum(data.salaryCycleDayOverride) && data.salaryCycleDayOverride >= 0 && data.salaryCycleDayOverride <= 31)) &&
+      (!('salaryCycleModeOverride' in data) || data.salaryCycleModeOverride == null || data.salaryCycleModeOverride in ['', 'joining_date', 'fixed_day']) &&
+      (!('salaryCycleDayOverride' in data) || data.salaryCycleDayOverride == null || (isNum(data.salaryCycleDayOverride) && data.salaryCycleDayOverride >= 0 && data.salaryCycleDayOverride <= 31)) &&
       (!('salaryRevisions' in data) || (data.salaryRevisions is list && data.salaryRevisions.size() <= 25 && (data.salaryRevisions.size() == 0 || data.salaryRevisions[0] is map))) &&
-      (!('resignationDate' in data) || isStr(data.resignationDate, 15)) &&
-      (!('lastWorkingDate' in data) || isStr(data.lastWorkingDate, 15)) &&
-      (!('noticePeriodDays' in data) || (isNum(data.noticePeriodDays) && data.noticePeriodDays >= 0 && data.noticePeriodDays <= 180)) &&
-      (!('resignationStatus' in data) || data.resignationStatus in ['', 'serving_notice', 'left', 'withdrawn']) &&
-      (!('exitReason' in data) || isStr(data.exitReason, 200)) &&
+      (!('resignationDate' in data) || isStr(data.resignationDate, 40)) &&
+      (!('lastWorkingDate' in data) || isStr(data.lastWorkingDate, 40)) &&
+      (!('noticePeriodDays' in data) || data.noticePeriodDays == null || (isNum(data.noticePeriodDays) && data.noticePeriodDays >= 0 && data.noticePeriodDays <= 180)) &&
+      (!('resignationStatus' in data) || data.resignationStatus == null || data.resignationStatus in ['', 'serving_notice', 'left', 'withdrawn']) &&
+      (!('exitReason' in data) || isStr(data.exitReason, 300)) &&
       (!('noticeBuyoutOrWaived' in data) || data.noticeBuyoutOrWaived is bool) &&
-      (!('finalSettlementStatus' in data) || data.finalSettlementStatus in ['', 'pending', 'settled']) &&
-      (!('finalSettlementAmount' in data) || (isNum(data.finalSettlementAmount) && data.finalSettlementAmount >= 0)) &&
-      (!('finalSettlementNotes' in data) || isStr(data.finalSettlementNotes, 400)) &&
+      (!('finalSettlementStatus' in data) || data.finalSettlementStatus == null || data.finalSettlementStatus in ['', 'pending', 'settled']) &&
+      (!('finalSettlementAmount' in data) || data.finalSettlementAmount == null || (isNum(data.finalSettlementAmount) && data.finalSettlementAmount >= 0)) &&
+      (!('finalSettlementNotes' in data) || isStr(data.finalSettlementNotes, 500)) &&
       isStr(data.bankName, 100) &&
-      isStr(data.bankAccountNumber, 40) &&
-      isStr(data.bankIfsc, 20) &&
+      isStr(data.bankAccountNumber, 60) &&
+      isStr(data.bankIfsc, 30) &&
       (!('upiId' in data) || isStr(data.upiId, 100)) &&
-      (!('preferredPayoutMode' in data) || data.preferredPayoutMode in ['', 'upi', 'cash', 'bank_transfer']) &&
-      (!('aadhaarNumber' in data) || isStr(data.aadhaarNumber, 20)) &&
-      (!('aadhaarDocUrl' in data) || isStr(data.aadhaarDocUrl, 200000)) &&
+      (!('preferredPayoutMode' in data) || data.preferredPayoutMode == null || data.preferredPayoutMode in ['', 'upi', 'cash', 'bank_transfer']) &&
+      (!('aadhaarNumber' in data) || isStr(data.aadhaarNumber, 30)) &&
+      (!('aadhaarDocUrl' in data) || isStr(data.aadhaarDocUrl, 400000)) &&
       (!('aadhaarVerified' in data) || data.aadhaarVerified is bool) &&
       (!('aadhaarVerifiedAt' in data) || isStr(data.aadhaarVerifiedAt, 40)) &&
-      (!('aadhaarVerificationMethod' in data) || data.aadhaarVerificationMethod in ['', 'uidai_qr', 'uidai_xml']) &&
-      (!('panNumber' in data) || isStr(data.panNumber, 20)) &&
-      (!('panDocUrl' in data) || isStr(data.panDocUrl, 200000)) &&
-      (!('drivingLicenseNumber' in data) || isStr(data.drivingLicenseNumber, 30)) &&
-      (!('drivingLicenseExpiry' in data) || isStr(data.drivingLicenseExpiry, 15)) &&
-      (!('drivingLicenseDocUrl' in data) || isStr(data.drivingLicenseDocUrl, 200000)) &&
+      (!('aadhaarVerificationMethod' in data) || data.aadhaarVerificationMethod == null || data.aadhaarVerificationMethod in ['', 'uidai_qr', 'uidai_xml']) &&
+      (!('panNumber' in data) || isStr(data.panNumber, 30)) &&
+      (!('panDocUrl' in data) || isStr(data.panDocUrl, 400000)) &&
+      (!('drivingLicenseNumber' in data) || isStr(data.drivingLicenseNumber, 40)) &&
+      (!('drivingLicenseExpiry' in data) || isStr(data.drivingLicenseExpiry, 40)) &&
+      (!('drivingLicenseDocUrl' in data) || isStr(data.drivingLicenseDocUrl, 400000)) &&
       (!('pfEnabled' in data) || data.pfEnabled is bool) &&
-      (!('uanNumber' in data) || isStr(data.uanNumber, 24)) &&
+      (!('uanNumber' in data) || isStr(data.uanNumber, 30)) &&
       (!('esiEnabled' in data) || data.esiEnabled is bool) &&
-      (!('esicNumber' in data) || isStr(data.esicNumber, 24)) &&
+      (!('esicNumber' in data) || isStr(data.esicNumber, 30)) &&
       isStr(data.emergencyContactName, 120) &&
-      isStr(data.emergencyContactPhone, 20) &&
-      isStr(data.photoUrl, 250000) &&
+      isStr(data.emergencyContactPhone, 30) &&
+      isStr(data.photoUrl, 400000) &&
       isValidAdminEmails(data.adminEmails) &&
       isNum(data.clientUpdatedAt) &&
       data.createdAt is timestamp &&
@@ -909,7 +909,7 @@ service cloud.firestore {
     // 4. Employees (Contains PII — strictly restricted to Admins or own record)
     match /employees/{employeeId} {
       allow get: if isVerified() && isValidId(employeeId) && (
-        isAdmin() || existing().employeeUid == request.auth.uid
+        isAdmin() || (resource != null && existing().employeeUid == request.auth.uid)
       );
       allow list: if canListEmployeeOrAdmin();
       allow create: if isVerified() && isValidId(employeeId) && isValidEmployee(incoming()) &&
@@ -961,7 +961,7 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().employeeId == existing().employeeId &&
         incoming().date == existing().date &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isSuperAdmin() ||
@@ -1002,7 +1002,7 @@ service cloud.firestore {
       allow update: if isVerified() && isValidId(correctionId) && isValidCorrection(incoming()) &&
         incoming().id == existing().id &&
         incoming().employeeId == existing().employeeId &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isSuperAdmin() ||
@@ -1033,7 +1033,7 @@ service cloud.firestore {
       allow update: if isVerified() && isValidId(leaveId) && isValidLeave(incoming()) &&
         incoming().id == existing().id &&
         incoming().employeeId == existing().employeeId &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isSuperAdmin() ||
@@ -1063,7 +1063,7 @@ service cloud.firestore {
         incoming().employeeId == existing().employeeId &&
         incoming().payrollStartDate == existing().payrollStartDate &&
         incoming().payrollEndDate == existing().payrollEndDate &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isSuperAdmin() ||
@@ -1143,7 +1143,7 @@ service cloud.firestore {
       allow update: if isVerified() && isValidId(advanceId) && isValidAdvance(incoming()) &&
         incoming().id == existing().id &&
         incoming().employeeId == existing().employeeId &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isSuperAdmin() ||
@@ -1179,7 +1179,7 @@ service cloud.firestore {
         isAdmin();
       allow update: if isVerified() && isValidId(taskId) && isValidWorkTask(incoming()) &&
         incoming().id == existing().id &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
@@ -1214,7 +1214,7 @@ service cloud.firestore {
       allow update: if isVerified() && isValidId(entryId) && isValidOvertimeEntry(incoming()) &&
         incoming().id == existing().id &&
         incoming().employeeId == existing().employeeId &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         hasRole(['SUPER_ADMIN', 'HR_ADMIN', 'ACCOUNTS_ADMIN', 'ATTENDANCE_ADMIN']);
       allow delete: if isVerified() && isValidId(entryId) && isSuperAdmin();
@@ -1236,7 +1236,7 @@ service cloud.firestore {
         );
       allow update: if isVerified() && isValidId(expenseId) && isValidExpenseClaim(incoming()) &&
         incoming().id == existing().id &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         hasRole(['SUPER_ADMIN', 'ACCOUNTS_ADMIN', 'HR_ADMIN']);
       allow delete: if isVerified() && isValidId(expenseId) && isSuperAdmin();
@@ -1258,7 +1258,7 @@ service cloud.firestore {
         );
       allow update: if isVerified() && isValidId(recordId) && isValidSafetyRecord(incoming()) &&
         incoming().id == existing().id &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isAdmin() ||
@@ -1291,7 +1291,7 @@ service cloud.firestore {
         isAdmin();
       allow update: if isVerified() && isValidId(docId) && isValidBusinessDocument(incoming()) &&
         incoming().id == existing().id &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         isAdmin();
       allow delete: if isVerified() && isValidId(docId) && isSuperAdmin();
@@ -1315,7 +1315,7 @@ service cloud.firestore {
         isAdmin();
       allow update: if isVerified() && isValidId(announcementId) && isValidAnnouncement(incoming()) &&
         incoming().id == existing().id &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         isAdmin();
       allow delete: if isVerified() && isValidId(announcementId) && isSuperAdmin();

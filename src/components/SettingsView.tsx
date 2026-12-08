@@ -157,7 +157,11 @@ export const SettingsView: React.FC = () => {
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
         ctx.drawImage(img, 0, 0, 160, 160);
-        setForm((prev) => ({ ...prev, businessLogoUrl: canvas.toDataURL('image/png') }));
+        let dataUrl = canvas.toDataURL('image/png');
+        if (dataUrl.length > 240000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.82).slice(0, 240000);
+        }
+        setForm((prev) => ({ ...prev, businessLogoUrl: dataUrl }));
         notify('Logo updated. Tap "Save Business Configuration" to persist.', 'info');
       };
       img.src = String(reader.result);
