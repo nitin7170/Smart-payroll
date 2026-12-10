@@ -7,11 +7,7 @@ import {
   Calendar,
   CheckCircle2,
   CreditCard,
-  Download,
-  FileText,
   MoreHorizontal,
-  Receipt,
-  Share2,
   Smartphone,
   Wallet,
   X,
@@ -29,11 +25,8 @@ import {
   getPayrollPaymentSummary,
   type ActivePaymentMethod,
 } from '../../services/paymentService';
-import {
-  generatePaymentReceiptPDF,
-  sharePaymentReceiptViaWhatsApp,
-} from '../../utils/exports';
 import { UpiPayPanel } from './UpiPayPanel';
+import { SalaryPaymentReceiptPreviewModal } from './SalaryPaymentReceiptPreviewModal';
 
 interface SalaryPaymentModalProps {
   payroll: PayrollRecord;
@@ -100,7 +93,6 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
   const [formError, setFormError] = useState<string>('');
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [recordedPayment, setRecordedPayment] = useState<SalaryPayment | null>(null);
-  const [updatedPayrollSnap, setUpdatedPayrollSnap] = useState<PayrollRecord | null>(null);
 
   const parsedAmount = Math.round((Number(amountInput) || 0) * 100) / 100;
   const remainingAfterThis = Math.max(
@@ -159,7 +151,6 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
       }
 
       setRecordedPayment(outcome.payment);
-      setUpdatedPayrollSnap(outcome.updatedPayroll);
       setStep('receipt');
       onPaymentRecorded?.(outcome.payment, outcome.updatedPayroll);
     } finally {
@@ -167,17 +158,18 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
     }
   };
 
-  const handleShareWhatsApp = async () => {
-    if (!recordedPayment) return;
-    const mode = await sharePaymentReceiptViaWhatsApp({
-      payment: recordedPayment,
-      employee,
-      settings,
-    });
-    if (mode === 'copied') {
-      notify('Payment receipt copied to clipboard for WhatsApp sharing.', 'info');
-    }
-  };
+  if (step === 'receipt' && recordedPayment) {
+    return (
+      <SalaryPaymentReceiptPreviewModal
+        payment={recordedPayment}
+        employee={employee}
+        settings={settings}
+        mode="recorded"
+        onClose={onClose}
+        onNotify={notify}
+      />
+    );
+  }
 
   return createPortal(
     <div
@@ -194,19 +186,11 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
         <div className="px-5 py-4 bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-2xl bg-white/20 flex items-center justify-center shrink-0">
-              {step === 'receipt' ? (
-                <Receipt className="w-5 h-5" />
-              ) : (
-                <Wallet className="w-5 h-5" />
-              )}
+              <Wallet className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <h3 className="font-display font-extrabold text-base leading-tight truncate">
-                {step === 'form'
-                  ? 'Mark Salary as Paid'
-                  : step === 'confirm'
-                  ? 'Confirm Salary Payment'
-                  : 'Payment Recorded'}
+                {step === 'form' ? 'Mark Salary as Paid' : 'Confirm Salary Payment'}
               </h3>
               <p className="text-[11px] text-blue-100 truncate">
                 {payroll.employeeName} · {employee?.employeeCode || payroll.employeeId}
@@ -586,92 +570,6 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
           </div>
         )}
 
-        {/* ============================================================ */}
-        {/* STEP 3: RECEIPT GENERATED (PDF DOWNLOAD + WHATSAPP SHARE)    */}
-        {/* ============================================================ */}
-        {step === 'receipt' && recordedPayment && (
-          <div className="p-5 overflow-y-auto space-y-4 text-xs">
-            <div className="rounded-3xl bg-gradient-to-br from-[#E2FDE9] to-[#C4F6D4] dark:from-emerald-950/70 dark:to-emerald-900/40 border border-emerald-200 dark:border-emerald-800 p-5 text-center space-y-1.5">
-              <div className="w-12 h-12 mx-auto rounded-full bg-[#16A34A] text-white flex items-center justify-center shadow-sm">
-                <CheckCircle2 className="w-7 h-7" />
-              </div>
-              <div className="font-display text-xl font-extrabold text-slate-900 dark:text-white tabular-nums">
-                {formatINR(recordedPayment.amountPaid)}
-              </div>
-              <div className="font-bold text-emerald-900 dark:text-emerald-200">
-                {updatedPayrollSnap?.status === 'paid'
-                  ? 'Salary Paid in Full!'
-                  : `Partial Payment Recorded · Balance ${formatINR(recordedPayment.remainingBalanceAfter)}`}
-              </div>
-              <div className="text-[11px] font-mono font-semibold text-emerald-800/80 dark:text-emerald-300">
-                Receipt #{recordedPayment.receiptNumber}
-              </div>
-            </div>
-
-            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-100 dark:border-slate-700 p-3.5 space-y-1.5">
-              <div className="flex justify-between">
-                <span className="text-slate-500">Employee</span>
-                <span className="font-bold text-slate-900 dark:text-white">
-                  {recordedPayment.employeeName} ({recordedPayment.employeeCode})
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Payment Date</span>
-                <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                  {formatDateDDMMYYYY(recordedPayment.paymentDate)}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Payment Method</span>
-                <span className="font-bold text-slate-900 dark:text-white">
-                  {getPaymentMethodLabel(recordedPayment.paymentMethod)}
-                </span>
-              </div>
-              {recordedPayment.transactionRef && (
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Transaction Ref</span>
-                  <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                    {recordedPayment.transactionRef}
-                  </span>
-                </div>
-              )}
-              <div className="flex justify-between">
-                <span className="text-slate-500">Recorded By</span>
-                <span className="font-semibold text-slate-900 dark:text-white">
-                  {recordedPayment.recordedByName}
-                </span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => generatePaymentReceiptPDF(recordedPayment, employee, settings)}
-                className="py-3 px-3 rounded-2xl bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white font-bold shadow-xs flex items-center justify-center gap-1.5"
-              >
-                <Download className="w-4 h-4 shrink-0" />
-                <span>Download PDF Receipt</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleShareWhatsApp()}
-                className="py-3 px-3 rounded-2xl bg-[#16A34A] hover:bg-[#15803D] text-white font-bold shadow-xs flex items-center justify-center gap-1.5"
-              >
-                <Share2 className="w-4 h-4 shrink-0" />
-                <span>Share WhatsApp</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-full py-2.5 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold hover:bg-slate-200 dark:hover:bg-slate-700 flex items-center justify-center gap-1.5"
-            >
-              <FileText className="w-4 h-4" />
-              <span>Done</span>
-            </button>
-          </div>
-        )}
       </div>
     </div>,
     document.body

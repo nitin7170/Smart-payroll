@@ -15,6 +15,7 @@ import {
   FileText,
   Filter,
   HandCoins,
+  Image as ImageIcon,
   IndianRupee,
   Languages,
   ListFilter,
@@ -53,6 +54,7 @@ import {
   type DigestLanguage,
 } from '../utils/bilingualDigest';
 import { UpiPayPanel } from './payroll/UpiPayPanel';
+import { AdvanceReceiptPreviewModal } from './advances/AdvanceReceiptPreviewModal';
 
 const ADVANCE_REASON_PRESETS = ['Salary Advance', 'Mobile Recharge', 'Food'] as const;
 type AdvanceReasonOption = (typeof ADVANCE_REASON_PRESETS)[number] | 'Others';
@@ -178,6 +180,7 @@ export const AdvancesView: React.FC = () => {
   const [editReasonOption, setEditReasonOption] = useState<AdvanceReasonOption>('Salary Advance');
   const [editCustomReason, setEditCustomReason] = useState('');
   const [receiptModalAdvance, setReceiptModalAdvance] = useState<SalaryAdvance | null>(null);
+  const [receiptModalMode, setReceiptModalMode] = useState<'recorded' | 'preview'>('preview');
   const [deletingAdvance, setDeletingAdvance] = useState<SalaryAdvance | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -359,6 +362,8 @@ export const AdvancesView: React.FC = () => {
     setReasonOption('Salary Advance');
     setCustomReason('');
     if (canManage) {
+      setReceiptModalMode('recorded');
+      setReceiptShareLang('en');
       setReceiptModalAdvance(adv);
     }
   };
@@ -1119,23 +1124,35 @@ export const AdvancesView: React.FC = () => {
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        {/* Download PDF & Share Receipt Actions (always available) */}
+                        {/* Preview Image, Download PDF & WhatsApp Text Actions (keep both Image & Text) */}
                         <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReceiptModalMode('preview');
+                              setReceiptShareLang('en');
+                              setReceiptModalAdvance(adv);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white hover:opacity-95 font-bold shadow-2xs"
+                          >
+                            <ImageIcon className="w-3.5 h-3.5" />
+                            <span>Receipt Preview</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleDownloadAdvancePDF(adv)}
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#CFE0F7] dark:border-slate-700 text-[#1D4ED8] dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-800 font-bold shadow-2xs"
                           >
                             <Download className="w-3.5 h-3.5" />
-                            <span>Download PDF</span>
+                            <span>PDF</span>
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleShareAdvance(adv)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white hover:opacity-95 font-bold shadow-2xs"
+                            onClick={() => void handleShareAdvance(adv, 'en')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#DCE6F5] dark:border-slate-700 text-[#0F1F3D] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 font-bold shadow-2xs"
                           >
-                            <Share2 className="w-3.5 h-3.5" />
-                            <span>Share (EN)</span>
+                            <Share2 className="w-3.5 h-3.5 text-[#1A85FF]" />
+                            <span>Text (EN)</span>
                           </button>
                           <button
                             type="button"
@@ -1143,7 +1160,7 @@ export const AdvancesView: React.FC = () => {
                             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E2FDE9] dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 hover:opacity-95 font-bold shadow-2xs"
                           >
                             <Languages className="w-3.5 h-3.5" />
-                            <span>हिंदी WhatsApp</span>
+                            <span>हिंदी Text</span>
                           </button>
                         </div>
 
@@ -2083,141 +2100,18 @@ export const AdvancesView: React.FC = () => {
         );
       })()}
 
-      {/* Post-Payment Advance Receipt Modal (Immediate Download & Share) */}
-      {receiptModalAdvance && (() => {
-        const receiptEmp = empMap.get(receiptModalAdvance.employeeId);
-        return (
-          <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-3 pb-24 sm:p-4 overflow-y-auto">
-            <div className="bg-white dark:bg-slate-900 rounded-[26px] border border-[#CFE0F7] dark:border-slate-800 max-w-md w-full shadow-2xl overflow-hidden my-auto">
-              {/* Emerald Confirmation Header */}
-              <div className="relative bg-gradient-to-r from-[#10B981] via-[#16A34A] to-[#059669] px-5 py-4 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-2xl bg-white/20 border border-white/30 backdrop-blur-sm flex items-center justify-center text-white shrink-0 shadow-sm">
-                    <CheckCircle2 className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="font-display font-extrabold text-[17px] leading-tight text-white truncate">
-                      Advance Payment Recorded
-                    </h3>
-                    <p className="text-[11px] font-medium text-emerald-50/90 mt-0.5 truncate">
-                      Download PDF receipt or share immediately
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setReceiptModalAdvance(null)}
-                  aria-label="Close receipt modal"
-                  className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 transition"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="p-4 sm:p-5 space-y-4">
-                {/* Highlighted Amount Paid Banner */}
-                <div className="rounded-2xl bg-gradient-to-br from-[#ECFDF5] to-[#D1FAE5] dark:from-emerald-950/50 dark:to-emerald-900/30 border border-[#A7F3D0] dark:border-emerald-800/60 px-4 py-3.5 text-center">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#047857] dark:text-emerald-300">
-                    Advance Amount Paid
-                  </p>
-                  <p className="font-display font-extrabold text-3xl text-[#065F46] dark:text-emerald-200 tabular-nums mt-0.5">
-                    {formatINR(receiptModalAdvance.amount)}
-                  </p>
-                </div>
-
-                {/* Advance Details Card */}
-                <div className="rounded-2xl bg-[#F8FBFF] dark:bg-slate-800/60 border border-[#DCE8FA] dark:border-slate-700/80 p-3.5 space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[#64748B] dark:text-slate-400 font-medium">Employee</span>
-                    <span className="font-bold text-[#0F1F3D] dark:text-white text-right truncate">
-                      {receiptEmp?.fullName || receiptModalAdvance.employeeName}
-                      {receiptEmp?.employeeCode ? ` (${receiptEmp.employeeCode})` : ''}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E6EFFC] dark:border-slate-700/60">
-                    <span className="text-[#64748B] dark:text-slate-400 font-medium">Payment Date</span>
-                    <span className="font-bold text-[#0F1F3D] dark:text-slate-100">
-                      {formatDateDDMMYYYY(receiptModalAdvance.advanceDate)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E6EFFC] dark:border-slate-700/60">
-                    <span className="text-[#64748B] dark:text-slate-400 font-medium">Reason / Remarks</span>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EBF3FF] dark:bg-blue-950/60 text-[#1D6CE0] dark:text-blue-300 font-bold max-w-[60%] truncate">
-                      {receiptModalAdvance.reason || 'Salary Advance'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E6EFFC] dark:border-slate-700/60">
-                    <span className="text-[#64748B] dark:text-slate-400 font-medium">Voucher Ref</span>
-                    <span className="font-mono font-semibold text-[#334155] dark:text-slate-300 text-[11px]">
-                      {receiptModalAdvance.id}
-                    </span>
-                  </div>
-                </div>
-
-                {/* WhatsApp Language Selector (EN / हिंदी) */}
-                <div className="flex items-center justify-between gap-2 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 px-3 py-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                    <Languages className="w-3.5 h-3.5 text-[#1A85FF]" />
-                    <span>WhatsApp Language</span>
-                  </div>
-                  <div className="inline-flex rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-0.5 text-[11px] font-bold">
-                    <button
-                      type="button"
-                      onClick={() => setReceiptShareLang('en')}
-                      className={`px-2.5 py-1 rounded-lg transition ${
-                        receiptShareLang === 'en'
-                          ? 'bg-[#1A85FF] text-white'
-                          : 'text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      English
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setReceiptShareLang('hi')}
-                      className={`px-2.5 py-1 rounded-lg transition ${
-                        receiptShareLang === 'hi'
-                          ? 'bg-[#16A34A] text-white'
-                          : 'text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      हिंदी
-                    </button>
-                  </div>
-                </div>
-
-                {/* Download & Share Action Buttons */}
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => handleDownloadAdvancePDF(receiptModalAdvance)}
-                    className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#1D4ED8] hover:to-[#1E40AF] text-white text-xs font-extrabold shadow-md shadow-blue-600/20 active:scale-[0.98] transition"
-                  >
-                    <Download className="w-4 h-4 shrink-0" />
-                    <span>Download PDF</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleShareAdvance(receiptModalAdvance, receiptShareLang)}
-                    className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-[#16A34A] to-[#059669] hover:from-[#15803D] hover:to-[#047857] text-white text-xs font-extrabold shadow-md shadow-emerald-600/20 active:scale-[0.98] transition"
-                  >
-                    <Share2 className="w-4 h-4 shrink-0" />
-                    <span>{receiptShareLang === 'hi' ? 'Share (हिंदी)' : 'Share (EN)'}</span>
-                  </button>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setReceiptModalAdvance(null)}
-                  className="w-full min-h-[42px] px-4 py-2 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold transition"
-                >
-                  Done
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      {/* Advance Receipt Preview & Share Modal (Image + WhatsApp Text + PDF) */}
+      {receiptModalAdvance && (
+        <AdvanceReceiptPreviewModal
+          advance={receiptModalAdvance}
+          employee={empMap.get(receiptModalAdvance.employeeId)}
+          settings={settings}
+          initialLang={receiptShareLang}
+          mode={receiptModalMode}
+          onClose={() => setReceiptModalAdvance(null)}
+          onNotify={notify}
+        />
+      )}
     </div>
   );
 };

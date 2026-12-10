@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Download,
   Filter,
+  Image as ImageIcon,
   Receipt,
   RotateCcw,
   Search,
@@ -27,6 +28,7 @@ import {
   generatePaymentReceiptPDF,
   sharePaymentReceiptViaWhatsApp,
 } from '../../utils/exports';
+import { SalaryPaymentReceiptPreviewModal } from './SalaryPaymentReceiptPreviewModal';
 
 interface PaymentHistoryScreenProps {
   onBack: () => void;
@@ -60,6 +62,7 @@ export const PaymentHistoryScreen: React.FC<PaymentHistoryScreenProps> = ({
   const [reversingPayment, setReversingPayment] = useState<SalaryPayment | null>(null);
   const [reversalReason, setReversalReason] = useState('');
   const [reversingBusy, setReversingBusy] = useState(false);
+  const [previewReceiptPayment, setPreviewReceiptPayment] = useState<SalaryPayment | null>(null);
 
   const employeeMap = useMemo(
     () => new Map(employees.map((e) => [e.id, e])),
@@ -485,14 +488,22 @@ export const PaymentHistoryScreen: React.FC<PaymentHistoryScreenProps> = ({
 
                 {/* Action Strip */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewReceiptPayment(payment)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#1A85FF] to-[#0062E6] text-white text-[11px] font-bold hover:opacity-95 shadow-2xs"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      <span>Image Preview</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => generatePaymentReceiptPDF(payment, emp, settings)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EEF5FF] dark:bg-blue-950/60 text-[#0062E6] dark:text-sky-300 text-[11px] font-bold hover:opacity-90"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>PDF Receipt</span>
+                      <span>PDF</span>
                     </button>
                     <button
                       type="button"
@@ -509,7 +520,7 @@ export const PaymentHistoryScreen: React.FC<PaymentHistoryScreenProps> = ({
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E5FAEC] dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold hover:opacity-90"
                     >
                       <Share2 className="w-3.5 h-3.5" />
-                      <span>WhatsApp</span>
+                      <span>WhatsApp Text</span>
                     </button>
                   </div>
 
@@ -617,6 +628,15 @@ export const PaymentHistoryScreen: React.FC<PaymentHistoryScreenProps> = ({
             </form>
           </div>
         </div>
+      )}
+      {previewReceiptPayment && (
+        <SalaryPaymentReceiptPreviewModal
+          payment={previewReceiptPayment}
+          employee={employeeMap.get(previewReceiptPayment.employeeId)}
+          settings={settings}
+          onClose={() => setPreviewReceiptPayment(null)}
+          onNotify={notify}
+        />
       )}
     </div>
   );

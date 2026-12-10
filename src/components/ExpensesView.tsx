@@ -10,9 +10,11 @@ import {
   Eye,
   FileText,
   Filter,
+  Image as ImageIcon,
   Plus,
   Receipt,
   Search,
+  Share2,
   Trash2,
   X,
   XCircle,
@@ -26,6 +28,7 @@ import type {
 } from '../types/models';
 import { formatDateDDMMYYYY, formatINR, getTodayISO } from '../utils/calculations';
 import { exportReportToCSV } from '../utils/exports';
+import { ExpenseReceiptPreviewModal } from './expenses/ExpenseReceiptPreviewModal';
 
 const EXPENSE_CATEGORIES: { value: ExpenseCategory; label: string }[] = [
   { value: 'food', label: 'Food' },
@@ -151,8 +154,12 @@ export const ExpensesView: React.FC = () => {
   const [rejectTarget, setRejectTarget] = useState<ExpenseClaim | null>(null);
   const [rejectNote, setRejectNote] = useState('');
 
-  // Receipt preview
+  // Uploaded bill photo preview & generated payment receipt preview
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [paymentReceiptPreview, setPaymentReceiptPreview] = useState<{
+    expense: ExpenseClaim;
+    mode: 'recorded' | 'preview';
+  } | null>(null);
 
   const activeEmployees = useMemo(
     () => employees.filter((e) => e.status === 'active'),
@@ -293,6 +300,9 @@ export const ExpensesView: React.FC = () => {
       };
       await saveExpense(record, true);
       setShowForm(false);
+      if (record.status === 'reimbursed') {
+        setPaymentReceiptPreview({ expense: record, mode: 'recorded' });
+      }
     } finally {
       setSaving(false);
     }
@@ -317,22 +327,21 @@ export const ExpensesView: React.FC = () => {
   const handleConfirmReimburse = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reimburseTarget) return;
-    await saveExpense(
-      {
-        ...reimburseTarget,
-        status: 'reimbursed',
-        approvedBy: reimburseTarget.approvedBy || currentUserProfile?.displayName || 'Admin',
-        reimbursementDate: reimburseDate,
-        reimbursementMethod: reimburseMethod,
-        transactionRef: reimburseRef.trim(),
-        reviewNote: reimburseNote.trim() || reimburseTarget.reviewNote,
-        clientUpdatedAt: Date.now(),
-      },
-      false
-    );
+    const updatedClaim: ExpenseClaim = {
+      ...reimburseTarget,
+      status: 'reimbursed',
+      approvedBy: reimburseTarget.approvedBy || currentUserProfile?.displayName || 'Admin',
+      reimbursementDate: reimburseDate,
+      reimbursementMethod: reimburseMethod,
+      transactionRef: reimburseRef.trim(),
+      reviewNote: reimburseNote.trim() || reimburseTarget.reviewNote,
+      clientUpdatedAt: Date.now(),
+    };
+    await saveExpense(updatedClaim, false);
     setReimburseTarget(null);
     setReimburseRef('');
     setReimburseNote('');
+    setPaymentReceiptPreview({ expense: updatedClaim, mode: 'recorded' });
   };
 
   const handleConfirmReject = async (e: React.FormEvent) => {
@@ -658,6 +667,19 @@ export const ExpensesView: React.FC = () => {
                         Record Reimbursement
                       </button>
                     )}
+                    {claim.status === 'reimbursed' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPaymentReceiptPreview({ expense: claim, mode: 'preview' })
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E7F8EE] dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-xs font-bold transition-colors"
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>Receipt / Share</span>
+                        <Share2 className="w-3 h-3" />
+                      </button>
+                    )}
                   </div>
 
                   {role === 'SUPER_ADMIN' && (
@@ -960,6 +982,17 @@ export const ExpensesView: React.FC = () => {
             <img src={previewUrl} alt="Expense receipt" className="w-full max-h-[75vh] object-contain rounded-2xl" />
           </div>
         </div>
+      )}
+      {/* Generated Payment Receipt Preview Modal */}
+      {paymentReceiptPreview && (
+        <ExpenseReceiptPreviewModal
+          expense={paymentReceiptPreview.expense}
+          employee={employees.find((emp) => emp.id === paymentReceiptPreview.expense.employeeId)}
+          settings={settings}
+          mode={paymentReceiptPreview.mode}
+          onClose={() => setPaymentReceiptPreview(null)}
+          onNotify={notify}
+        />
       )}
     </div>
   );

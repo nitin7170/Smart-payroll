@@ -27,6 +27,7 @@ import {
   FileText,
   Filter,
   HandCoins,
+  Image as ImageIcon,
   IndianRupee,
   Languages,
   Layers,
@@ -61,6 +62,7 @@ import type {
   EmployeeStatus,
   PayrollRecord,
   SalaryAdvance,
+  SalaryPayment,
   SalaryTemplate,
 } from '../types/models';
 import {
@@ -104,6 +106,8 @@ import {
   EmployeeLifecyclePanel,
 } from './employees/EmployeeExtraProfilePanels';
 import { EditAdvanceModal } from './advances/EditAdvanceModal';
+import { AdvanceReceiptPreviewModal } from './advances/AdvanceReceiptPreviewModal';
+import { SalaryPaymentReceiptPreviewModal } from './payroll/SalaryPaymentReceiptPreviewModal';
 
 const EMPTY_FORM = (nextCode: string): Omit<Employee, 'adminEmails' | 'clientUpdatedAt'> => ({
   id: nextCode,
@@ -434,6 +438,11 @@ export const EmployeesView: React.FC = () => {
   const [markAttendanceOpen, setMarkAttendanceOpen] = useState(false);
   const [paymentModalPayroll, setPaymentModalPayroll] = useState<PayrollRecord | null>(null);
   const [editingAdvance, setEditingAdvance] = useState<SalaryAdvance | null>(null);
+  const [previewReceiptAdvance, setPreviewReceiptAdvance] = useState<SalaryAdvance | null>(null);
+  const [previewPaymentReceipt, setPreviewPaymentReceipt] = useState<{
+    payment: SalaryPayment;
+    employee: Employee;
+  } | null>(null);
   const canManageAdvances = can('manage_advances');
   const [bilingualDigestRecord, setBilingualDigestRecord] = useState<{
     payroll: PayrollRecord;
@@ -1676,6 +1685,26 @@ export const EmployeesView: React.FC = () => {
           advance={editingAdvance}
           employee={employees.find((e) => e.id === editingAdvance.employeeId)}
           onClose={() => setEditingAdvance(null)}
+        />
+      )}
+      {previewReceiptAdvance && (
+        <AdvanceReceiptPreviewModal
+          advance={previewReceiptAdvance}
+          employee={employees.find((e) => e.id === previewReceiptAdvance.employeeId)}
+          settings={settings}
+          mode="preview"
+          onClose={() => setPreviewReceiptAdvance(null)}
+          onNotify={notify}
+        />
+      )}
+      {previewPaymentReceipt && (
+        <SalaryPaymentReceiptPreviewModal
+          payment={previewPaymentReceipt.payment}
+          employee={previewPaymentReceipt.employee}
+          settings={settings}
+          mode="preview"
+          onClose={() => setPreviewPaymentReceipt(null)}
+          onNotify={notify}
         />
       )}
       {bilingualDigestRecord && (
@@ -5032,6 +5061,14 @@ export const EmployeesView: React.FC = () => {
                               >
                                 {isActiveAdv ? `Bal: ${formatINR(adv.outstandingBalance)}` : 'Bal: ₹0'}
                               </span>
+                              <button
+                                type="button"
+                                onClick={() => setPreviewReceiptAdvance(adv)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#EBF3FF] dark:bg-blue-950/60 border border-[#CFE0F7] dark:border-blue-800 text-[#0052CC] dark:text-sky-300 hover:bg-blue-100 dark:hover:bg-blue-950 text-[10px] font-bold transition-colors"
+                              >
+                                <Receipt className="w-2.5 h-2.5 shrink-0" />
+                                <span>Receipt</span>
+                              </button>
                               {canManageAdvances && (
                                 <button
                                   type="button"
@@ -5169,7 +5206,20 @@ export const EmployeesView: React.FC = () => {
                                     {pm.transactionRef ? ` · Ref: ${pm.transactionRef}` : ` · ${pm.receiptNumber}`}
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-1 shrink-0">
+                                <div className="flex flex-wrap items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPreviewPaymentReceipt({
+                                        payment: pm,
+                                        employee: selectedProfile,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#EEF5FF] dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[#0062E6] dark:text-sky-300 text-[10px] font-bold hover:opacity-90"
+                                  >
+                                    <ImageIcon className="w-3 h-3" />
+                                    Image
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -5178,7 +5228,7 @@ export const EmployeesView: React.FC = () => {
                                     className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/50 text-[#0062E6] dark:text-sky-300 text-[10px] font-bold hover:opacity-90"
                                   >
                                     <Receipt className="w-3 h-3" />
-                                    Receipt
+                                    PDF
                                   </button>
                                   <button
                                     type="button"
@@ -5190,8 +5240,8 @@ export const EmployeesView: React.FC = () => {
                                       })
                                     }
                                     className="p-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:opacity-90"
-                                    title="Share receipt on WhatsApp"
-                                    aria-label="Share receipt on WhatsApp"
+                                    title="Share text receipt on WhatsApp"
+                                    aria-label="Share text receipt on WhatsApp"
                                   >
                                     <Share2 className="w-3 h-3" />
                                   </button>

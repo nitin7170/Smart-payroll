@@ -97,35 +97,8 @@ function safeNum(val: unknown, fallback: number, min = 0, max = Number.MAX_SAFE_
   return Math.min(max, Math.max(min, n));
 }
 
-function extractFirestoreTimestamp(val: unknown): Timestamp | null {
-  if (!val) return null;
-  if (val instanceof Timestamp) return val;
-  if (typeof val === 'object') {
-    const obj = val as {
-      seconds?: unknown;
-      nanoseconds?: unknown;
-      _seconds?: unknown;
-      _nanoseconds?: unknown;
-      toDate?: unknown;
-    };
-    if (typeof obj.seconds === 'number' && typeof obj.nanoseconds === 'number') {
-      return new Timestamp(obj.seconds, obj.nanoseconds);
-    }
-    if (typeof obj._seconds === 'number' && typeof obj._nanoseconds === 'number') {
-      return new Timestamp(obj._seconds, obj._nanoseconds);
-    }
-    if (typeof obj.toDate === 'function') {
-      try {
-        const dt = (obj.toDate as () => Date)();
-        if (dt instanceof Date && !Number.isNaN(dt.getTime())) {
-          return Timestamp.fromDate(dt);
-        }
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
+function isNativeFirestoreTimestamp(val: unknown): val is Timestamp {
+  return val instanceof Timestamp;
 }
 
 function buildRemoteUpdatePayload(
@@ -147,8 +120,8 @@ function buildRemoteUpdatePayload(
       updatePayload[existingKey] = deleteField();
     }
   }
-  // Leave a valid existing createdAt untouched on the server; only self-heal if missing/invalid
-  if (!extractFirestoreTimestamp(remoteData.createdAt)) {
+  // Leave a genuine native Firestore Timestamp untouched on the server; self-heal if missing or stored as a plain map/string
+  if (!isNativeFirestoreTimestamp(remoteData.createdAt)) {
     updatePayload.createdAt = serverTimestamp();
   }
   updatePayload.updatedAt = serverTimestamp();
@@ -335,16 +308,16 @@ export function sanitizeEmployeeRecord(
     (sum, key) => sum + (typeof sanitized[key] === 'string' ? sanitized[key]!.length : 0),
     0
   );
-  if (totalMediaChars > 820000) {
+  if (totalMediaChars > 760000) {
     const sorted = [...mediaFields].sort(
       (a, b) => (sanitized[b]?.length || 0) - (sanitized[a]?.length || 0)
     );
     for (const key of sorted) {
-      if (totalMediaChars <= 820000) break;
+      if (totalMediaChars <= 760000) break;
       const cur = sanitized[key];
-      if (typeof cur === 'string' && cur.length > 180000) {
-        const excess = totalMediaChars - 820000;
-        const targetLen = Math.max(120000, cur.length - excess);
+      if (typeof cur === 'string' && cur.length > 150000) {
+        const excess = totalMediaChars - 760000;
+        const targetLen = Math.max(100000, cur.length - excess);
         sanitized[key] = cur.slice(0, targetLen);
         totalMediaChars -= cur.length - targetLen;
       }
@@ -685,8 +658,10 @@ async function runFlushPass(): Promise<SyncRunResult> {
                 updatedAt: serverTimestamp(),
               });
             } else if (updateCode === 'permission-denied' || updateCode === 'invalid-argument') {
-              // Fallback: full sanitized replace preserving remote createdAt Timestamp
-              const preservedCreatedAt = extractFirestoreTimestamp(remoteData.createdAt);
+              // Fallback: full sanitized replace preserving genuine native remote createdAt Timestamp
+              const preservedCreatedAt = isNativeFirestoreTimestamp(remoteData.createdAt)
+                ? remoteData.createdAt
+                : null;
               await setDoc(docRef, {
                 ...cleanPayload,
                 createdAt: preservedCreatedAt ?? serverTimestamp(),
@@ -729,7 +704,18 @@ async function runFlushPass(): Promise<SyncRunResult> {
             if (freshSnap && freshSnap.exists()) {
               const freshData = freshSnap.data() as Record<string, unknown>;
               const retryUpdatePayload = buildRemoteUpdatePayload(cleanPayload, freshData);
-              await updateDoc(docRef, retryUpdatePayload);
+              try {
+                await updateDoc(docRef, retryUpdatePayload);
+              } catch {
+                const preservedCreatedAt = isNativeFirestoreTimestamp(freshData.createdAt)
+                  ? freshData.createdAt
+                  : null;
+                await setDoc(docRef, {
+                  ...cleanPayload,
+                  createdAt: preservedCreatedAt ?? serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              }
             } else {
               throw createErr;
             }
@@ -739,31 +725,38 @@ async function runFlushPass(): Promise<SyncRunResult> {
         }
       }
 
+      // Persist sanitized employee/advance back locally so future edits stay clean
+      if (item.collection === 'employees' || item.collection === 'advances') {
+        const table = COLLECTION_TABLE_MAP[item.collection]();
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        await (table as any).put(cleanPayload);
+      }
+
       await localDb.syncQueue.delete(item.id);
       result.pushed++;
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error);
       const errCode = (error as { code?: string })?.code || '';
+      let errorToReport: unknown = error;
       if (errCode === 'permission-denied' && item.payload) {
         const keys = Object.keys(item.payload);
         let maxStringKey = '';
         let maxStringLen = 0;
+        let approxBytes = 0;
         for (const [k, v] of Object.entries(item.payload)) {
-          if (typeof v === 'string' && v.length > maxStringLen) {
-            maxStringLen = v.length;
-            maxStringKey = k;
+          if (typeof v === 'string') {
+            approxBytes += v.length;
+            if (v.length > maxStringLen) {
+              maxStringLen = v.length;
+              maxStringKey = k;
+            }
           }
         }
-        console.warn('Firestore sync permission diagnostic:', {
-          path: `${item.collection}/${item.docId}`,
-          operation: item.operation,
-          payloadKeyCount: keys.length,
-          maxStringKey,
-          maxStringLen,
-        });
+        const diag = `[diag: keys=${keys.length}, maxStr=${maxStringKey}:${maxStringLen}, strBytes=${approxBytes}, retries=${item.retryCount}]`;
+        errorToReport = new Error(`${errMsg} ${diag}`);
       }
       handleFirestoreError(
-        error,
+        errorToReport,
         item.operation === 'delete' ? OperationType.DELETE : OperationType.WRITE,
         `${item.collection}/${item.docId}`,
         false

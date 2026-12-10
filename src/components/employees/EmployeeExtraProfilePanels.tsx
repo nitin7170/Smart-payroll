@@ -10,11 +10,12 @@ import {
   Plus,
   Receipt,
   RotateCcw,
+  Share2,
   TrendingUp,
   UserMinus,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import type { Employee, SalaryAdvance } from '../../types/models';
+import type { Employee, ExpenseClaim, SalaryAdvance } from '../../types/models';
 import {
   calculateLeaveBalance,
   formatDateDDMMYYYY,
@@ -22,6 +23,8 @@ import {
   getTodayISO,
 } from '../../utils/calculations';
 import { EditAdvanceModal } from '../advances/EditAdvanceModal';
+import { AdvanceReceiptPreviewModal } from '../advances/AdvanceReceiptPreviewModal';
+import { ExpenseReceiptPreviewModal } from '../expenses/ExpenseReceiptPreviewModal';
 
 const NOTICE_PRESET_DAYS = [
   { days: 15, label: '15 Days' },
@@ -66,9 +69,11 @@ export const EmployeeExtraProfilePanels: React.FC<{
   employee: Employee;
   activeTab: ExtraEmployeeProfileTab;
 }> = ({ employee, activeTab }) => {
-  const { leaves, advances, workTasks, expenses, settings, can, navigateTo } = useApp();
+  const { leaves, advances, workTasks, expenses, settings, can, navigateTo, notify } = useApp();
   const canManageAdvances = can('manage_advances');
   const [editingAdvance, setEditingAdvance] = useState<SalaryAdvance | null>(null);
+  const [previewReceiptAdvance, setPreviewReceiptAdvance] = useState<SalaryAdvance | null>(null);
+  const [previewReceiptExpense, setPreviewReceiptExpense] = useState<ExpenseClaim | null>(null);
 
   const empLeaves = useMemo(
     () =>
@@ -230,11 +235,19 @@ export const EmployeeExtraProfilePanels: React.FC<{
                   {formatDateDDMMYYYY(a.advanceDate)} · Recovered: {formatINR(a.recoveredAmount)}
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <div className="text-right">
+              <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                <div className="text-right mr-1">
                   <div className="font-bold text-rose-600">{formatINR(a.outstandingBalance)} due</div>
                   <div className="text-[10px] uppercase font-bold text-slate-400">{a.status}</div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewReceiptAdvance(a)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#E7F8EE] dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-[10px] font-bold transition-colors"
+                >
+                  <Share2 className="w-3 h-3 shrink-0" />
+                  <span>Share</span>
+                </button>
                 {canManageAdvances && (
                   <button
                     type="button"
@@ -254,6 +267,16 @@ export const EmployeeExtraProfilePanels: React.FC<{
             advance={editingAdvance}
             employee={employee}
             onClose={() => setEditingAdvance(null)}
+          />
+        )}
+        {previewReceiptAdvance && (
+          <AdvanceReceiptPreviewModal
+            advance={previewReceiptAdvance}
+            employee={employee}
+            settings={settings}
+            mode="preview"
+            onClose={() => setPreviewReceiptAdvance(null)}
+            onNotify={notify}
           />
         )}
       </div>
@@ -334,11 +357,33 @@ export const EmployeeExtraProfilePanels: React.FC<{
                 {formatDateDDMMYYYY(e.expenseDate)} · {e.description}
               </div>
             </div>
-            <span className="px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-[10px] font-bold uppercase shrink-0">
-              {e.status.replace('_', ' ')}
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {e.status === 'reimbursed' && (
+                <button
+                  type="button"
+                  onClick={() => setPreviewReceiptExpense(e)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#E7F8EE] dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 text-[10px] font-bold transition-colors"
+                >
+                  <Share2 className="w-3 h-3 shrink-0" />
+                  <span>Receipt</span>
+                </button>
+              )}
+              <span className="px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-[10px] font-bold uppercase shrink-0">
+                {e.status.replace('_', ' ')}
+              </span>
+            </div>
           </div>
         ))
+      )}
+      {previewReceiptExpense && (
+        <ExpenseReceiptPreviewModal
+          expense={previewReceiptExpense}
+          employee={employee}
+          settings={settings}
+          mode="preview"
+          onClose={() => setPreviewReceiptExpense(null)}
+          onNotify={notify}
+        />
       )}
     </div>
   );

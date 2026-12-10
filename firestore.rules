@@ -267,35 +267,35 @@ service cloud.firestore {
       isNum(data.overtimeRatePerHour) && data.overtimeRatePerHour >= 0 &&
       (!('salaryCycleModeOverride' in data) || data.salaryCycleModeOverride == null || data.salaryCycleModeOverride in ['', 'joining_date', 'fixed_day']) &&
       (!('salaryCycleDayOverride' in data) || data.salaryCycleDayOverride == null || (isNum(data.salaryCycleDayOverride) && data.salaryCycleDayOverride >= 0 && data.salaryCycleDayOverride <= 31)) &&
-      (!('salaryRevisions' in data) || (data.salaryRevisions is list && data.salaryRevisions.size() <= 25 && (data.salaryRevisions.size() == 0 || data.salaryRevisions[0] is map))) &&
-      (!('resignationDate' in data) || isStr(data.resignationDate, 40)) &&
-      (!('lastWorkingDate' in data) || isStr(data.lastWorkingDate, 40)) &&
+      (!('salaryRevisions' in data) || data.salaryRevisions == null || (data.salaryRevisions is list && data.salaryRevisions.size() <= 25 && (data.salaryRevisions.size() == 0 || data.salaryRevisions[0] is map))) &&
+      (!('resignationDate' in data) || data.resignationDate == null || isStr(data.resignationDate, 40)) &&
+      (!('lastWorkingDate' in data) || data.lastWorkingDate == null || isStr(data.lastWorkingDate, 40)) &&
       (!('noticePeriodDays' in data) || data.noticePeriodDays == null || (isNum(data.noticePeriodDays) && data.noticePeriodDays >= 0 && data.noticePeriodDays <= 180)) &&
       (!('resignationStatus' in data) || data.resignationStatus == null || data.resignationStatus in ['', 'serving_notice', 'left', 'withdrawn']) &&
-      (!('exitReason' in data) || isStr(data.exitReason, 300)) &&
-      (!('noticeBuyoutOrWaived' in data) || data.noticeBuyoutOrWaived is bool) &&
+      (!('exitReason' in data) || data.exitReason == null || isStr(data.exitReason, 300)) &&
+      (!('noticeBuyoutOrWaived' in data) || data.noticeBuyoutOrWaived == null || data.noticeBuyoutOrWaived is bool) &&
       (!('finalSettlementStatus' in data) || data.finalSettlementStatus == null || data.finalSettlementStatus in ['', 'pending', 'settled']) &&
       (!('finalSettlementAmount' in data) || data.finalSettlementAmount == null || (isNum(data.finalSettlementAmount) && data.finalSettlementAmount >= 0)) &&
-      (!('finalSettlementNotes' in data) || isStr(data.finalSettlementNotes, 500)) &&
+      (!('finalSettlementNotes' in data) || data.finalSettlementNotes == null || isStr(data.finalSettlementNotes, 500)) &&
       isStr(data.bankName, 100) &&
       isStr(data.bankAccountNumber, 60) &&
       isStr(data.bankIfsc, 30) &&
-      (!('upiId' in data) || isStr(data.upiId, 100)) &&
+      (!('upiId' in data) || data.upiId == null || isStr(data.upiId, 100)) &&
       (!('preferredPayoutMode' in data) || data.preferredPayoutMode == null || data.preferredPayoutMode in ['', 'upi', 'cash', 'bank_transfer']) &&
-      (!('aadhaarNumber' in data) || isStr(data.aadhaarNumber, 30)) &&
-      (!('aadhaarDocUrl' in data) || isStr(data.aadhaarDocUrl, 400000)) &&
-      (!('aadhaarVerified' in data) || data.aadhaarVerified is bool) &&
-      (!('aadhaarVerifiedAt' in data) || isStr(data.aadhaarVerifiedAt, 40)) &&
+      (!('aadhaarNumber' in data) || data.aadhaarNumber == null || isStr(data.aadhaarNumber, 30)) &&
+      (!('aadhaarDocUrl' in data) || data.aadhaarDocUrl == null || isStr(data.aadhaarDocUrl, 400000)) &&
+      (!('aadhaarVerified' in data) || data.aadhaarVerified == null || data.aadhaarVerified is bool) &&
+      (!('aadhaarVerifiedAt' in data) || data.aadhaarVerifiedAt == null || isStr(data.aadhaarVerifiedAt, 40)) &&
       (!('aadhaarVerificationMethod' in data) || data.aadhaarVerificationMethod == null || data.aadhaarVerificationMethod in ['', 'uidai_qr', 'uidai_xml']) &&
-      (!('panNumber' in data) || isStr(data.panNumber, 30)) &&
-      (!('panDocUrl' in data) || isStr(data.panDocUrl, 400000)) &&
-      (!('drivingLicenseNumber' in data) || isStr(data.drivingLicenseNumber, 40)) &&
-      (!('drivingLicenseExpiry' in data) || isStr(data.drivingLicenseExpiry, 40)) &&
-      (!('drivingLicenseDocUrl' in data) || isStr(data.drivingLicenseDocUrl, 400000)) &&
-      (!('pfEnabled' in data) || data.pfEnabled is bool) &&
-      (!('uanNumber' in data) || isStr(data.uanNumber, 30)) &&
-      (!('esiEnabled' in data) || data.esiEnabled is bool) &&
-      (!('esicNumber' in data) || isStr(data.esicNumber, 30)) &&
+      (!('panNumber' in data) || data.panNumber == null || isStr(data.panNumber, 30)) &&
+      (!('panDocUrl' in data) || data.panDocUrl == null || isStr(data.panDocUrl, 400000)) &&
+      (!('drivingLicenseNumber' in data) || data.drivingLicenseNumber == null || isStr(data.drivingLicenseNumber, 40)) &&
+      (!('drivingLicenseExpiry' in data) || data.drivingLicenseExpiry == null || isStr(data.drivingLicenseExpiry, 40)) &&
+      (!('drivingLicenseDocUrl' in data) || data.drivingLicenseDocUrl == null || isStr(data.drivingLicenseDocUrl, 400000)) &&
+      (!('pfEnabled' in data) || data.pfEnabled == null || data.pfEnabled is bool) &&
+      (!('uanNumber' in data) || data.uanNumber == null || isStr(data.uanNumber, 30)) &&
+      (!('esiEnabled' in data) || data.esiEnabled == null || data.esiEnabled is bool) &&
+      (!('esicNumber' in data) || data.esicNumber == null || isStr(data.esicNumber, 30)) &&
       isStr(data.emergencyContactName, 120) &&
       isStr(data.emergencyContactPhone, 30) &&
       isStr(data.photoUrl, 400000) &&
