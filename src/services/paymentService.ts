@@ -12,6 +12,8 @@ export type ActivePaymentMethod = Exclude<PaymentMethod, ''>;
 
 export interface PayrollPaymentSummary {
   approvedAmount: number;
+  priorCreditApplied: number;
+  effectiveTargetAmount: number;
   totalPaid: number;
   remainingBalance: number;
   extraPaidAmount: number;
@@ -30,6 +32,8 @@ export interface RecordPaymentInput {
   payroll: PayrollRecord;
   employee?: Employee;
   existingPayments: SalaryPayment[];
+  /** Signed prior-period carry-forward balance (negative = extra paid credit from earlier cycles) */
+  previousMonthBalance?: number;
   amountPaid: number;
   paymentDate: string;
   paymentMethod: ActivePaymentMethod;
@@ -71,6 +75,7 @@ export interface ReversePaymentInput {
   payment: SalaryPayment;
   payroll: PayrollRecord;
   existingPayments: SalaryPayment[];
+  previousMonthBalance?: number;
   reason: string;
   actor: {
     uid: string;
@@ -161,7 +166,8 @@ export function getPayrollStatusLabel(status: PayrollStatus): string {
  */
 export function getPayrollPaymentSummary(
   payroll: PayrollRecord,
-  allPayments: SalaryPayment[]
+  allPayments: SalaryPayment[],
+  previousMonthBalance = 0
 ): PayrollPaymentSummary {
   const matching = allPayments
     .filter((p) => p.payrollId === payroll.id)
@@ -171,18 +177,36 @@ export function getPayrollPaymentSummary(
   const reversedPayments = matching.filter((p) => p.status === 'reversed');
 
   const approvedAmount = Math.max(0, round2(payroll.netSalary));
+  const priorCreditApplied =
+    previousMonthBalance < -0.005 ? round2(Math.abs(previousMonthBalance)) : 0;
+  const effectiveTargetAmount = Math.max(0, round2(payroll.netSalary + previousMonthBalance));
+  const isCarriedForwardSettled = payroll.transactionRef === 'CARRIED_FWD_SETTLED';
   let totalPaid = round2(activePayments.reduce((sum, p) => sum + (p.amountPaid || 0), 0));
 
   // Legacy compatibility: if payroll was marked paid before SalaryPayment ledger existed
-  if (activePayments.length === 0 && payroll.status === 'paid' && approvedAmount > 0) {
-    totalPaid = approvedAmount;
+  // (skip for CARRIED_FWD_SETTLED cycles whose balance was settled in a later month's payout)
+  if (
+    activePayments.length === 0 &&
+    payroll.status === 'paid' &&
+    !isCarriedForwardSettled &&
+    effectiveTargetAmount > 0
+  ) {
+    totalPaid = effectiveTargetAmount;
   }
 
-  const remainingBalance = Math.max(0, round2(approvedAmount - totalPaid));
-  const extraPaidAmount = Math.max(0, round2(totalPaid - payroll.netSalary));
+  const remainingBalance = isCarriedForwardSettled
+    ? 0
+    : Math.max(0, round2(effectiveTargetAmount - totalPaid));
+  const signedTarget = round2(payroll.netSalary + previousMonthBalance);
+  const extraPaidAmount = isCarriedForwardSettled
+    ? 0
+    : Math.max(0, round2(totalPaid - signedTarget));
   const isFullyPaid =
-    payroll.status === 'paid' || (approvedAmount > 0 && totalPaid >= approvedAmount);
-  const isPartiallyPaid = totalPaid > 0 && remainingBalance > 0;
+    payroll.status === 'paid' ||
+    (effectiveTargetAmount > 0 && totalPaid >= effectiveTargetAmount - 0.005) ||
+    (effectiveTargetAmount === 0 &&
+      (totalPaid > 0 || (priorCreditApplied > 0 && payroll.status === 'partially_paid')));
+  const isPartiallyPaid = !isFullyPaid && totalPaid > 0 && remainingBalance > 0.005;
 
   let effectiveStatus: PayrollStatus = payroll.status;
   if (isFullyPaid) {
@@ -195,6 +219,8 @@ export function getPayrollPaymentSummary(
 
   return {
     approvedAmount,
+    priorCreditApplied,
+    effectiveTargetAmount,
     totalPaid,
     remainingBalance,
     extraPaidAmount,
@@ -221,6 +247,7 @@ export function validateAndBuildSalaryPayment(
     payroll,
     employee,
     existingPayments,
+    previousMonthBalance = 0,
     amountPaid,
     paymentDate,
     paymentMethod,
@@ -271,17 +298,18 @@ export function validateAndBuildSalaryPayment(
     };
   }
 
-  const summary = getPayrollPaymentSummary(payroll, existingPayments);
-  if (summary.isFullyPaid && summary.approvedAmount > 0) {
+  const summary = getPayrollPaymentSummary(payroll, existingPayments, previousMonthBalance);
+  const targetAmount = summary.effectiveTargetAmount;
+  if (summary.isFullyPaid && targetAmount > 0 && payroll.status === 'paid') {
     return {
       ok: false,
       code: 'ALREADY_PAID',
-      message: `Full approved salary of ₹${summary.approvedAmount.toLocaleString('en-IN')} has already been paid.`,
+      message: `Full payable salary of ₹${targetAmount.toLocaleString('en-IN')} has already been paid.`,
     };
   }
 
   const cleanAmount = round2(amountPaid);
-  if (summary.approvedAmount > 0) {
+  if (summary.remainingBalance > 0.005) {
     if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
       return {
         ok: false,
@@ -325,9 +353,9 @@ export function validateAndBuildSalaryPayment(
 
   const seq = summary.allPayments.length + 1;
   const cumulativePaidAfter = round2(summary.totalPaid + cleanAmount);
-  const remainingBalanceAfter = Math.max(0, round2(summary.approvedAmount - cumulativePaidAfter));
+  const remainingBalanceAfter = Math.max(0, round2(targetAmount - cumulativePaidAfter));
   const becomesFullyPaid =
-    summary.approvedAmount <= 0 ? true : remainingBalanceAfter <= 0.005;
+    targetAmount <= 0 ? true : remainingBalanceAfter <= 0.005;
 
   const dateCompact = paymentDate.replace(/-/g, '');
   const uniqueSuffix = Math.random().toString(36).slice(2, 6).toUpperCase();
@@ -400,7 +428,15 @@ export function validateAndBuildSalaryPayment(
  * Marks the original SalaryPayment as `reversed`, records audit metadata, and recalculates the parent payroll's payment status.
  */
 export function buildPaymentReversal(input: ReversePaymentInput): ReversePaymentOutcome {
-  const { payment, payroll, existingPayments, reason, actor, nowMs = Date.now() } = input;
+  const {
+    payment,
+    payroll,
+    existingPayments,
+    previousMonthBalance = 0,
+    reason,
+    actor,
+    nowMs = Date.now(),
+  } = input;
 
   if (!canRecordSalaryPayment(actor.role)) {
     return {
@@ -442,11 +478,11 @@ export function buildPaymentReversal(input: ReversePaymentInput): ReversePayment
     .sort((a, b) => (a.clientUpdatedAt || 0) - (b.clientUpdatedAt || 0));
 
   const newTotalPaid = round2(remainingActive.reduce((s, p) => s + p.amountPaid, 0));
-  const approvedAmount = Math.max(0, round2(payroll.netSalary));
+  const effectiveTarget = Math.max(0, round2(payroll.netSalary + previousMonthBalance));
   const lastRemaining = remainingActive[remainingActive.length - 1];
 
   const nextStatus: PayrollStatus =
-    approvedAmount > 0 && newTotalPaid >= approvedAmount
+    effectiveTarget > 0 && newTotalPaid >= effectiveTarget - 0.005
       ? 'paid'
       : newTotalPaid > 0
       ? 'partially_paid'
@@ -535,62 +571,85 @@ export function computePayrollDashboardTotals(params: {
     )
   );
 
-  // Aggregate signed unpaid balances per employee so a negative current-cycle advance offset
-  // properly nets against that same employee's earlier unpaid approved/pending cycles.
-  const approvedSignedByEmp = new Map<string, number>();
-  const pendingSignedByEmp = new Map<string, number>();
+  // Evaluate each employee's payrolls chronologically so prior-month extra-paid credits
+  // (e.g. Oct net -₹999) automatically offset Nov payable (₹11,100 -> ₹10,101) across KPIs and counts.
+  const payrollsByEmp = new Map<string, PayrollRecord[]>();
+  for (const p of payrolls) {
+    const list = payrollsByEmp.get(p.employeeId) || [];
+    list.push(p);
+    payrollsByEmp.set(p.employeeId, list);
+  }
 
   let salaryPaid = 0;
+  let approvedSalary = 0;
+  let pendingSalary = 0;
   let draftCount = 0;
   let approvedCount = 0;
   let partiallyPaidCount = 0;
   let paidCount = 0;
 
-  for (const p of payrolls) {
-    const summary = getPayrollPaymentSummary(p, payments);
-    const effective = summary.effectiveStatus;
-    const signedRemaining = round2(p.netSalary - summary.totalPaid);
+  for (const empList of payrollsByEmp.values()) {
+    const sorted = [...empList].sort((a, b) =>
+      (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
+    );
 
-    if (effective === 'draft' || effective === 'under_review') {
-      draftCount++;
-      pendingSignedByEmp.set(
-        p.employeeId,
-        round2((pendingSignedByEmp.get(p.employeeId) || 0) + signedRemaining)
-      );
-    } else if (effective === 'approved' || effective === 'payment_pending') {
-      approvedCount++;
-      approvedSignedByEmp.set(
-        p.employeeId,
-        round2((approvedSignedByEmp.get(p.employeeId) || 0) + signedRemaining)
-      );
-      pendingSignedByEmp.set(
-        p.employeeId,
-        round2((pendingSignedByEmp.get(p.employeeId) || 0) + signedRemaining)
-      );
-    } else if (effective === 'partially_paid') {
-      partiallyPaidCount++;
-      approvedSignedByEmp.set(
-        p.employeeId,
-        round2((approvedSignedByEmp.get(p.employeeId) || 0) + signedRemaining)
-      );
-      pendingSignedByEmp.set(
-        p.employeeId,
-        round2((pendingSignedByEmp.get(p.employeeId) || 0) + signedRemaining)
-      );
-      salaryPaid += summary.totalPaid;
-    } else if (effective === 'paid') {
-      paidCount++;
-      salaryPaid += summary.totalPaid;
+    // Pre-pass: find the latest cycle where the employee's cumulative balance was settled (paid & <= 0)
+    // so earlier cycles absorbed into that payout (e.g. Oct -₹999 absorbed into Paid Nov) are treated as settled.
+    let runningPrior = 0;
+    const perCycle = sorted.map((p) => {
+      const summary = getPayrollPaymentSummary(p, payments, runningPrior);
+      const signedRemaining = round2(p.netSalary - summary.totalPaid);
+      const cumulativeAfter = round2(runningPrior + signedRemaining);
+      runningPrior = cumulativeAfter;
+      return { p, summary, signedRemaining, cumulativeAfter };
+    });
+
+    let settledThroughIndex = -1;
+    for (let i = 0; i < perCycle.length; i++) {
+      if (perCycle[i].summary.effectiveStatus === 'paid' && perCycle[i].cumulativeAfter <= 0.005) {
+        settledThroughIndex = i;
+      }
     }
-  }
 
-  let approvedSalary = 0;
-  for (const val of approvedSignedByEmp.values()) {
-    approvedSalary += Math.max(0, val);
-  }
-  let pendingSalary = 0;
-  for (const val of pendingSignedByEmp.values()) {
-    pendingSalary += Math.max(0, val);
+    let empHasApprovedOpen = false;
+    let empHasAnyOpen = false;
+    let empApprovedPlusPaidResidual = 0;
+    let empAllSignedRemaining = 0;
+
+    for (let i = 0; i < perCycle.length; i++) {
+      const { summary, signedRemaining } = perCycle[i];
+      const effective: PayrollStatus =
+        i <= settledThroughIndex ? 'paid' : summary.effectiveStatus;
+
+      empAllSignedRemaining = round2(empAllSignedRemaining + signedRemaining);
+
+      if (effective === 'draft' || effective === 'under_review') {
+        draftCount++;
+        empHasAnyOpen = true;
+      } else if (effective === 'approved' || effective === 'payment_pending') {
+        approvedCount++;
+        empHasApprovedOpen = true;
+        empHasAnyOpen = true;
+        empApprovedPlusPaidResidual = round2(empApprovedPlusPaidResidual + signedRemaining);
+      } else if (effective === 'partially_paid') {
+        partiallyPaidCount++;
+        empHasApprovedOpen = true;
+        empHasAnyOpen = true;
+        empApprovedPlusPaidResidual = round2(empApprovedPlusPaidResidual + signedRemaining);
+        salaryPaid += summary.totalPaid;
+      } else if (effective === 'paid') {
+        paidCount++;
+        salaryPaid += summary.totalPaid;
+        empApprovedPlusPaidResidual = round2(empApprovedPlusPaidResidual + signedRemaining);
+      }
+    }
+
+    if (empHasApprovedOpen) {
+      approvedSalary += Math.max(0, empApprovedPlusPaidResidual);
+    }
+    if (empHasAnyOpen) {
+      pendingSalary += Math.max(0, empAllSignedRemaining);
+    }
   }
 
   const extraGivenTotal = round2(

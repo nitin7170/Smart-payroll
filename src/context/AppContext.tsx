@@ -36,6 +36,7 @@ import {
 import { getDefaultBusinessSettings } from '../utils/seedData';
 import {
   buildAdvanceSettlementUpdates,
+  computeEmployeePreviousBalance,
   isAdvanceAssignedToPeriod,
   recalculatePayrollStatement,
   reconcileAdvancesAgainstPaidPayrolls,
@@ -44,6 +45,7 @@ import {
 import {
   buildPaymentReversal,
   getPaymentMethodLabel,
+  getPayrollPaymentSummary,
   validateAndBuildSalaryPayment,
   type ActivePaymentMethod,
   type RecordPaymentOutcome,
@@ -231,6 +233,7 @@ interface AppContextValue {
     transactionRef: string;
     remarks: string;
     idempotencyKey: string;
+    previousMonthBalance?: number;
   }) => Promise<RecordPaymentOutcome>;
   reverseSalaryPayment: (params: {
     paymentId: string;
@@ -242,7 +245,8 @@ interface AppContextValue {
     employeeId: string,
     cycleStart: string,
     cycleEnd: string,
-    targetPayrollId?: string
+    targetPayrollId?: string,
+    options?: { includeManualSettlements?: boolean; advanceId?: string }
   ) => Promise<{ reopenedCount: number; reopenedAmount: number; updatedPayroll?: PayrollRecord }>;
   saveWorkTask: (task: DailyWorkTask, isNew?: boolean) => Promise<void>;
   deleteWorkTask: (taskId: string) => Promise<void>;
@@ -913,6 +917,146 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           safeStorageSet(ADVANCE_LEDGER_HEAL_KEY, '1');
         }
 
+        // Idempotent healing pass:
+        // 1) Upgrade any `partially_paid` payroll already settled in full once prior extra-paid credit is applied.
+        // 2) Mark any strictly earlier non-paid payrolls (e.g. Santosh's Oct -₹999) as CARRIED_FWD_SETTLED
+        //    when a later cycle is already `paid` and the employee's cumulative balance through that paid cycle <= 0.
+        if (profile.role === 'SUPER_ADMIN' || profile.role === 'ACCOUNTS_ADMIN') {
+          const [allPayrolls, allPayments, allEmps, allAtt, allLeaves, cfg, allAdmins] =
+            await Promise.all([
+              localDb.payrolls.toArray(),
+              localDb.salaryPayments.toArray(),
+              localDb.employees.toArray(),
+              localDb.attendance.toArray(),
+              localDb.leaves.toArray(),
+              localDb.settings.get('business_config'),
+              localDb.admins.toArray(),
+            ]);
+          if (allPayrolls.length > 0) {
+            const adminList = Array.from(
+              new Set([
+                BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
+                ...allAdmins.filter((a) => a.active).map((a) => a.email.toLowerCase()),
+                profile.email.toLowerCase(),
+              ])
+            );
+            const activeCfg = cfg || getDefaultBusinessSettings(adminList);
+            const empMap = new Map(allEmps.map((e) => [e.id, e]));
+            const nowMs = Date.now();
+            const workingPayrolls = [...allPayrolls];
+            const workingPayments = [...allPayments];
+
+            // Pass 1: Heal partially_paid statements already covered by payment + prior credit
+            const partialCandidates = workingPayrolls
+              .filter((p) => p.status === 'partially_paid')
+              .sort((a, b) =>
+                (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
+              );
+            for (const p of partialCandidates) {
+              const emp = empMap.get(p.employeeId);
+              if (!emp || !p.payrollStartDate) continue;
+              const prevBal = computeEmployeePreviousBalance({
+                employee: emp,
+                targetCycleStartDate: p.payrollStartDate,
+                payrolls: workingPayrolls,
+                salaryPayments: workingPayments,
+                attendanceRecords: allAtt,
+                approvedLeaves: allLeaves,
+                settings: activeCfg,
+              }).totalBalance;
+              const pSum = getPayrollPaymentSummary(p, workingPayments, prevBal);
+              if (pSum.isFullyPaid && p.status !== 'paid') {
+                const healedPayroll: PayrollRecord = {
+                  ...p,
+                  status: 'paid',
+                  paymentDate: pSum.lastPaymentDate || p.paymentDate,
+                  paymentMethod: pSum.lastPaymentMethod || p.paymentMethod,
+                  transactionRef: pSum.lastTransactionRef || p.transactionRef,
+                  adminEmails: p.adminEmails?.length ? p.adminEmails : adminList,
+                  clientUpdatedAt: nowMs,
+                };
+                await saveLocalAndQueue(
+                  'payrolls',
+                  healedPayroll.id,
+                  healedPayroll as unknown as Record<string, unknown>,
+                  p.clientUpdatedAt || 0
+                );
+                const pIdx = workingPayrolls.findIndex((x) => x.id === healedPayroll.id);
+                if (pIdx >= 0) workingPayrolls[pIdx] = healedPayroll;
+
+                const lastActive = pSum.activePayments[pSum.activePayments.length - 1];
+                if (
+                  lastActive &&
+                  (lastActive.status === 'partial' || lastActive.remainingBalanceAfter > 0.005)
+                ) {
+                  const healedPayment = {
+                    ...lastActive,
+                    status: 'completed' as const,
+                    remainingBalanceAfter: 0,
+                    adminEmails: lastActive.adminEmails?.length ? lastActive.adminEmails : adminList,
+                    clientUpdatedAt: nowMs,
+                  };
+                  await saveLocalAndQueue(
+                    'salaryPayments',
+                    healedPayment.id,
+                    healedPayment as unknown as Record<string, unknown>,
+                    lastActive.clientUpdatedAt || 0
+                  );
+                  const pmIdx = workingPayments.findIndex((x) => x.id === healedPayment.id);
+                  if (pmIdx >= 0) workingPayments[pmIdx] = healedPayment;
+                }
+              }
+            }
+
+            // Pass 2: Mark earlier non-paid cycles absorbed by a later paid cycle as CARRIED_FWD_SETTLED
+            const payrollsByEmp = new Map<string, PayrollRecord[]>();
+            for (const p of workingPayrolls) {
+              const list = payrollsByEmp.get(p.employeeId) || [];
+              list.push(p);
+              payrollsByEmp.set(p.employeeId, list);
+            }
+            for (const empList of payrollsByEmp.values()) {
+              const sorted = [...empList].sort((a, b) =>
+                (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
+              );
+              let runningPrior = 0;
+              let settledThroughIdx = -1;
+              let settledByPayroll: PayrollRecord | null = null;
+              for (let i = 0; i < sorted.length; i++) {
+                const p = sorted[i];
+                const pSum = getPayrollPaymentSummary(p, workingPayments, runningPrior);
+                runningPrior = Math.round((runningPrior + (p.netSalary - pSum.totalPaid)) * 100) / 100;
+                if (pSum.effectiveStatus === 'paid' && runningPrior <= 0.005) {
+                  settledThroughIdx = i;
+                  settledByPayroll = p;
+                }
+              }
+              if (settledThroughIdx > 0 && settledByPayroll) {
+                for (let i = 0; i < settledThroughIdx; i++) {
+                  const prior = sorted[i];
+                  if (prior.status !== 'paid') {
+                    const healedPrior: PayrollRecord = {
+                      ...prior,
+                      status: 'paid',
+                      paymentDate: settledByPayroll.paymentDate || prior.paymentDate,
+                      paymentMethod: settledByPayroll.paymentMethod || prior.paymentMethod,
+                      transactionRef: 'CARRIED_FWD_SETTLED',
+                      adminEmails: prior.adminEmails?.length ? prior.adminEmails : adminList,
+                      clientUpdatedAt: nowMs,
+                    };
+                    await saveLocalAndQueue(
+                      'payrolls',
+                      healedPrior.id,
+                      healedPrior as unknown as Record<string, unknown>,
+                      prior.clientUpdatedAt || 0
+                    );
+                  }
+                }
+              }
+            }
+          }
+        }
+
         await refreshFromLocal();
         if (navigator.onLine) {
           const pendingAfterBoot = await localDb.syncQueue.count();
@@ -1434,6 +1578,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       transactionRef: string;
       remarks: string;
       idempotencyKey: string;
+      previousMonthBalance?: number;
     }): Promise<RecordPaymentOutcome> => {
       if (!currentUserProfile || !can('manage_payroll')) {
         const denied: RecordPaymentOutcome = {
@@ -1445,20 +1590,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return denied;
       }
 
-      const [latestPayroll, existingPayments, emp, allAdvances] = await Promise.all([
-        localDb.payrolls.get(params.payroll.id),
-        localDb.salaryPayments.toArray(),
-        localDb.employees.get(params.payroll.employeeId),
-        localDb.advances.toArray(),
-      ]);
+      const [latestPayroll, allPayrolls, existingPayments, emp, allAdvances, allAttendance, allLeaves, cfg] =
+        await Promise.all([
+          localDb.payrolls.get(params.payroll.id),
+          localDb.payrolls.toArray(),
+          localDb.salaryPayments.toArray(),
+          localDb.employees.get(params.payroll.employeeId),
+          localDb.advances.toArray(),
+          localDb.attendance.toArray(),
+          localDb.leaves.toArray(),
+          localDb.settings.get('business_config'),
+        ]);
 
       const authoritativePayroll = latestPayroll || params.payroll;
       const adminList = getAdminEmailsList();
+      const activeSettings = cfg || getDefaultBusinessSettings(adminList);
+
+      // Compute authoritative previous-month carry-forward balance so prior extra-paid credits
+      // (e.g. Oct -₹999) automatically settle Nov (₹11,100) cleanly to PAID when ₹10,101 is paid.
+      const computedPrevBal =
+        emp && authoritativePayroll.payrollStartDate
+          ? computeEmployeePreviousBalance({
+              employee: emp,
+              targetCycleStartDate: authoritativePayroll.payrollStartDate,
+              payrolls: allPayrolls,
+              salaryPayments: existingPayments,
+              attendanceRecords: allAttendance,
+              approvedLeaves: allLeaves,
+              settings: activeSettings,
+            }).totalBalance
+          : params.previousMonthBalance ?? 0;
 
       const outcome = validateAndBuildSalaryPayment({
         payroll: authoritativePayroll,
         employee: emp,
         existingPayments,
+        previousMonthBalance: computedPrevBal,
         amountPaid: params.amountPaid,
         paymentDate: params.paymentDate,
         paymentMethod: params.paymentMethod,
@@ -1502,21 +1669,90 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
 
       // 3. Settle advance recovery once when first payout (partial or full) is recorded
+      let workingAdvances = [...allAdvances];
       if (shouldSettleAdvances) {
-        const advanceUpdates = buildAdvanceSettlementUpdates(nextPayroll, allAdvances);
+        const advanceUpdates = buildAdvanceSettlementUpdates(nextPayroll, workingAdvances);
         for (const updatedAdv of advanceUpdates) {
-          const prevAdv = allAdvances.find((a) => a.id === updatedAdv.id);
+          const prevAdv = workingAdvances.find((a) => a.id === updatedAdv.id);
           await saveLocalAndQueue(
             'advances',
             updatedAdv.id,
             { ...updatedAdv, adminEmails: adminList } as unknown as Record<string, unknown>,
             prevAdv?.clientUpdatedAt || 0
           );
+          const idx = workingAdvances.findIndex((a) => a.id === updatedAdv.id);
+          if (idx >= 0) workingAdvances[idx] = { ...updatedAdv, adminEmails: adminList };
         }
+      }
+
+      // 3b. When this payment fully settles the employee's cumulative balance up through this cycle,
+      // automatically mark strictly earlier carried-forward cycles as Paid (CARRIED_FWD_SETTLED)
+      // so old months never linger in Approved/Pending after their carried balance has been paid!
+      const settledPriorIds: string[] = [];
+      if (nextPayroll.status === 'paid' && nextPayroll.payrollStartDate) {
+        const updatedPaymentsList = [...existingPayments, payment];
+        const empCyclesUpToCurrent = allPayrolls
+          .map((p) => (p.id === nextPayroll.id ? nextPayroll : p))
+          .filter(
+            (p) =>
+              p.employeeId === nextPayroll.employeeId &&
+              Boolean(p.payrollEndDate) &&
+              p.payrollEndDate <= nextPayroll.payrollEndDate
+          )
+          .sort((a, b) =>
+            (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
+          );
+
+        let runningBal = 0;
+        for (const cyc of empCyclesUpToCurrent) {
+          const cycSum = getPayrollPaymentSummary(cyc, updatedPaymentsList, runningBal);
+          runningBal = Math.round((runningBal + (cyc.netSalary - cycSum.totalPaid)) * 100) / 100;
+        }
+
+        if (runningBal <= 0.005) {
+          const nowMs = Date.now();
+          for (const prior of empCyclesUpToCurrent) {
+            if (prior.id === nextPayroll.id || prior.status === 'paid') continue;
+            const settledPrior: PayrollRecord = {
+              ...prior,
+              status: 'paid',
+              paymentDate: nextPayroll.paymentDate,
+              paymentMethod: nextPayroll.paymentMethod,
+              transactionRef: 'CARRIED_FWD_SETTLED',
+              adminEmails: prior.adminEmails?.length ? prior.adminEmails : adminList,
+              clientUpdatedAt: nowMs,
+            };
+            await saveLocalAndQueue(
+              'payrolls',
+              settledPrior.id,
+              settledPrior as unknown as Record<string, unknown>,
+              prior.clientUpdatedAt || 0
+            );
+            settledPriorIds.push(settledPrior.id);
+
+            if (prior.advanceRecovery > 0 && prior.status !== 'partially_paid') {
+              const priorAdvUpdates = buildAdvanceSettlementUpdates(settledPrior, workingAdvances);
+              for (const updatedAdv of priorAdvUpdates) {
+                const prevAdv = workingAdvances.find((a) => a.id === updatedAdv.id);
+                await saveLocalAndQueue(
+                  'advances',
+                  updatedAdv.id,
+                  { ...updatedAdv, adminEmails: adminList } as unknown as Record<string, unknown>,
+                  prevAdv?.clientUpdatedAt || 0
+                );
+                const idx = workingAdvances.findIndex((a) => a.id === updatedAdv.id);
+                if (idx >= 0) workingAdvances[idx] = { ...updatedAdv, adminEmails: adminList };
+              }
+            }
+          }
+        }
+      }
+
+      if (shouldSettleAdvances || settledPriorIds.length > 0) {
         await refreshDraftPayrollsForEmployees(
           [authoritativePayroll.employeeId],
           undefined,
-          [authoritativePayroll.id]
+          [authoritativePayroll.id, ...settledPriorIds]
         );
       }
 
@@ -1566,10 +1802,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return err;
       }
 
-      const [parentPayroll, allPayments] = await Promise.all([
-        localDb.payrolls.get(targetPayment.payrollId),
-        localDb.salaryPayments.toArray(),
-      ]);
+      const [parentPayroll, allPayrolls, allPayments, emp, allAttendance, allLeaves, cfg] =
+        await Promise.all([
+          localDb.payrolls.get(targetPayment.payrollId),
+          localDb.payrolls.toArray(),
+          localDb.salaryPayments.toArray(),
+          localDb.employees.get(targetPayment.employeeId),
+          localDb.attendance.toArray(),
+          localDb.leaves.toArray(),
+          localDb.settings.get('business_config'),
+        ]);
 
       if (!parentPayroll) {
         const err: ReversePaymentOutcome = {
@@ -1581,10 +1823,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return err;
       }
 
+      const reversalPrevBal =
+        emp && parentPayroll.payrollStartDate
+          ? computeEmployeePreviousBalance({
+              employee: emp,
+              targetCycleStartDate: parentPayroll.payrollStartDate,
+              payrolls: allPayrolls,
+              salaryPayments: allPayments,
+              attendanceRecords: allAttendance,
+              approvedLeaves: allLeaves,
+              settings: cfg || getDefaultBusinessSettings(getAdminEmailsList()),
+            }).totalBalance
+          : 0;
+
       const outcome = buildPaymentReversal({
         payment: targetPayment,
         payroll: parentPayroll,
         existingPayments: allPayments,
+        previousMonthBalance: reversalPrevBal,
         reason: params.reason,
         actor: {
           uid: currentUserProfile.uid,
@@ -1619,6 +1875,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         outcome.updatedPayroll.status !== 'paid' &&
         outcome.updatedPayroll.status !== 'partially_paid'
       ) {
+        // Restore any earlier cycles that were auto-marked CARRIED_FWD_SETTLED by this payout
+        const nowRev = Date.now();
+        for (const prior of allPayrolls) {
+          if (
+            prior.employeeId === parentPayroll.employeeId &&
+            prior.id !== parentPayroll.id &&
+            prior.transactionRef === 'CARRIED_FWD_SETTLED' &&
+            Boolean(parentPayroll.payrollStartDate) &&
+            (prior.payrollEndDate || '') < parentPayroll.payrollStartDate
+          ) {
+            await saveLocalAndQueue(
+              'payrolls',
+              prior.id,
+              {
+                ...prior,
+                status: 'approved',
+                paymentDate: '',
+                paymentMethod: '',
+                transactionRef: '',
+                adminEmails: prior.adminEmails?.length ? prior.adminEmails : adminList,
+                clientUpdatedAt: nowRev,
+              } as unknown as Record<string, unknown>,
+              prior.clientUpdatedAt || 0
+            );
+          }
+        }
         await reconcileAdvancesForEmployees([parentPayroll.employeeId]);
         await refreshDraftPayrollsForEmployees([parentPayroll.employeeId]);
       }
@@ -1704,7 +1986,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       employeeId: string,
       cycleStart: string,
       cycleEnd: string,
-      targetPayrollId?: string
+      targetPayrollId?: string,
+      options?: { includeManualSettlements?: boolean; advanceId?: string }
     ): Promise<{ reopenedCount: number; reopenedAmount: number; updatedPayroll?: PayrollRecord }> => {
       if (!can('manage_payroll') && !can('manage_advances')) {
         notify('Only authorized administrators can reopen salary advances.', 'error');
@@ -1724,26 +2007,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const adminList = getAdminEmailsList();
       const now = Date.now();
-      const periodAdvances = allAdvances.filter(
-        (a) =>
-          a.employeeId === employeeId &&
-          a.approvalStatus !== 'rejected' &&
-          ((a.advanceDate >= cycleStart && a.advanceDate <= cycleEnd) ||
-            isAdvanceAssignedToPeriod(a, cycleStart, cycleEnd))
-      );
+      const includeManual = Boolean(options?.includeManualSettlements);
+      const periodAdvances = allAdvances.filter((a) => {
+        if (a.employeeId !== employeeId || a.approvalStatus === 'rejected') return false;
+        if (options?.advanceId) return a.id === options.advanceId;
+        return (
+          (a.advanceDate >= cycleStart && a.advanceDate <= cycleEnd) ||
+          isAdvanceAssignedToPeriod(a, cycleStart, cycleEnd)
+        );
+      });
 
       let reopenedCount = 0;
       let reopenedAmount = 0;
       const updatedAdvanceMap = new Map(allAdvances.map((a) => [a.id, a]));
 
       for (const adv of periodAdvances) {
-        const manualEntries = (adv.repaymentHistory || []).filter(
-          (entry) => entry.mode !== 'payroll_deduction'
-        );
-        const manualSum =
-          Math.round(manualEntries.reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0) * 100) /
-          100;
-        const targetRecovered = Math.min(adv.amount, manualSum);
+        const preservedEntries = includeManual
+          ? []
+          : (adv.repaymentHistory || []).filter((entry) => entry.mode !== 'payroll_deduction');
+        const preservedSum =
+          Math.round(
+            preservedEntries.reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0) * 100
+          ) / 100;
+        const targetRecovered = Math.min(adv.amount, preservedSum);
         const targetOutstanding = Math.max(0, Math.round((adv.amount - targetRecovered) * 100) / 100);
         const delta = Math.round((targetOutstanding - adv.outstandingBalance) * 100) / 100;
 
@@ -1753,7 +2039,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             recoveredAmount: targetRecovered,
             outstandingBalance: targetOutstanding,
             status: targetOutstanding > 0 ? 'active' : 'settled',
-            repaymentHistory: manualEntries,
+            repaymentHistory: preservedEntries,
             adminEmails: adv.adminEmails?.length ? adv.adminEmails : adminList,
             clientUpdatedAt: now,
           };

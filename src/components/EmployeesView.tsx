@@ -725,34 +725,6 @@ export const EmployeesView: React.FC = () => {
       .filter((pm) => pm.employeeId === selectedProfile.id)
       .sort((a, b) => (b.paymentDate || '').localeCompare(a.paymentDate || '') || b.clientUpdatedAt - a.clientUpdatedAt);
 
-    // Selected-period Paid vs Pending summary
-    const selectedPaymentSummary = existingSelectedPayroll
-      ? getPayrollPaymentSummary(existingSelectedPayroll, empPayments)
-      : null;
-    const periodPaidSalary = Math.round((selectedPaymentSummary?.totalPaid ?? 0) * 100) / 100;
-    const periodExtraPaid = Math.round((selectedPaymentSummary?.extraPaidAmount ?? 0) * 100) / 100;
-    const periodPendingSalary = existingSelectedPayroll
-      ? existingSelectedPayroll.status === 'paid'
-        ? 0
-        : Math.round(Math.max(0, selectedPaymentSummary?.remainingBalance ?? 0) * 100) / 100
-      : Math.round(Math.max(0, summaryRecord.netSalary) * 100) / 100;
-    const periodTotalSalary =
-      Math.round(Math.max(periodPaidSalary + periodPendingSalary, summaryRecord.netSalary, 0) * 100) / 100;
-    const periodPaidProgressPct =
-      periodTotalSalary > 0
-        ? Math.min(100, Math.round((periodPaidSalary / periodTotalSalary) * 100))
-        : existingSelectedPayroll?.status === 'paid'
-        ? 100
-        : 0;
-    const periodLastPayment = selectedPaymentSummary?.activePayments[0] || null;
-    const periodStatusText = existingSelectedPayroll
-      ? getPayrollStatusLabel(existingSelectedPayroll.status)
-      : isViewingCurrentCycle
-      ? 'Current cycle (live accrual)'
-      : summaryRecord.netSalary > 0
-      ? 'Payroll not generated yet'
-      : 'No attendance logged in period';
-
     // Previous Month Carry-Forward Balance (prior unpaid due +₹X or extra-paid credit −₹X)
     const previousBalance = computeEmployeePreviousBalance({
       employee: selectedProfile,
@@ -764,28 +736,64 @@ export const EmployeesView: React.FC = () => {
       settings,
       referenceDateISO: todayISO,
     });
+
+    // Selected-period Paid vs Pending summary (credit-adjusted)
+    const selectedPaymentSummary = existingSelectedPayroll
+      ? getPayrollPaymentSummary(existingSelectedPayroll, empPayments, previousBalance.totalBalance)
+      : null;
+    const periodPaidSalary = Math.round((selectedPaymentSummary?.totalPaid ?? 0) * 100) / 100;
+    const periodExtraPaid = Math.round((selectedPaymentSummary?.extraPaidAmount ?? 0) * 100) / 100;
+    const periodEffectiveStatus = selectedPaymentSummary?.effectiveStatus || existingSelectedPayroll?.status;
+    const periodPendingSalary = existingSelectedPayroll
+      ? periodEffectiveStatus === 'paid'
+        ? 0
+        : Math.round(Math.max(0, selectedPaymentSummary?.remainingBalance ?? 0) * 100) / 100
+      : Math.round(Math.max(0, summaryRecord.netSalary) * 100) / 100;
+    const periodTotalSalary =
+      Math.round(Math.max(periodPaidSalary + periodPendingSalary, summaryRecord.netSalary, 0) * 100) / 100;
+    const periodPaidProgressPct =
+      periodTotalSalary > 0
+        ? Math.min(100, Math.round((periodPaidSalary / periodTotalSalary) * 100))
+        : periodEffectiveStatus === 'paid'
+        ? 100
+        : 0;
+    const periodLastPayment = selectedPaymentSummary?.activePayments[0] || null;
+    const periodStatusText = existingSelectedPayroll
+      ? getPayrollStatusLabel(periodEffectiveStatus || existingSelectedPayroll.status)
+      : isViewingCurrentCycle
+      ? 'Current cycle (live accrual)'
+      : summaryRecord.netSalary > 0
+      ? 'Payroll not generated yet'
+      : 'No attendance logged in period';
+
     const totalPayableInclPrev =
       Math.round((summaryRecord.netSalary - periodPaidSalary + previousBalance.totalBalance) * 100) /
       100;
 
-    // Lifetime aggregates (used in Salary tab)
+    // Lifetime aggregates (chronologically credit-adjusted so prior extra-paid offsets later cycles)
     let totalApprovedSalary = 0;
     let totalPaidSalary = 0;
     let totalOutstandingSalary = 0;
     let paidCyclesCount = 0;
     let pendingCyclesCount = 0;
+    let runningEmpPrior = 0;
 
-    for (const p of empPayrolls) {
-      const pSum = getPayrollPaymentSummary(p, empPayments);
-      if (isPayrollApprovedForPayment(p.status) || p.status === 'paid') {
+    const empPayrollsChrono = [...empPayrolls].sort((a, b) =>
+      (a.payrollStartDate || a.month).localeCompare(b.payrollStartDate || b.month)
+    );
+    for (const p of empPayrollsChrono) {
+      const pSum = getPayrollPaymentSummary(p, empPayments, runningEmpPrior);
+      const eff = pSum.effectiveStatus;
+      if (isPayrollApprovedForPayment(eff) || eff === 'paid') {
         totalApprovedSalary += pSum.approvedAmount;
       }
       totalPaidSalary += pSum.totalPaid;
-      if (p.status === 'paid') {
+      runningEmpPrior = Math.round((runningEmpPrior + (p.netSalary - pSum.totalPaid)) * 100) / 100;
+      if (eff === 'paid') {
         paidCyclesCount += 1;
       } else {
         totalOutstandingSalary += pSum.remainingBalance;
-        if (pSum.remainingBalance > 0) {
+        if (pSum.remainingBalance > 0.005) {
           pendingCyclesCount += 1;
         }
       }

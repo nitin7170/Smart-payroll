@@ -494,9 +494,15 @@ export function getUnallocatedAdvancesForPeriod(params: {
     let claimed = round2(p.advanceRecovery);
     const pStart = p.payrollStartDate || `${p.month}-01`;
     const pEnd = p.payrollEndDate || `${p.month}-31`;
+    const isLaterLockedPayroll =
+      Boolean(payrollEndDate) && pStart > payrollEndDate && !isPayrollEditableStatus(p.status);
     for (const adv of empActive) {
       if (claimed <= 0) break;
       if (!isAdvanceEligibleForPeriod(adv, pStart, pEnd)) continue;
+      // Never let a later locked payroll steal an advance explicitly assigned to the target earlier cycle
+      if (isLaterLockedPayroll && isAdvanceAssignedToPeriod(adv, payrollStartDate, payrollEndDate)) {
+        continue;
+      }
       const rem = remainingById.get(adv.id) ?? 0;
       if (rem <= 0) continue;
       const used = round2(Math.min(claimed, rem));
@@ -1377,6 +1383,18 @@ export function reconcileAdvancesAgainstPaidPayrolls(params: {
       payrollHistoryById.set(adv.id, []);
     }
 
+    const unpaidCycleEndDates = new Set(
+      payrolls
+        .filter(
+          (p) =>
+            p.employeeId === employeeId &&
+            p.status !== 'paid' &&
+            p.status !== 'partially_paid' &&
+            Boolean(p.payrollEndDate)
+        )
+        .map((p) => p.payrollEndDate)
+    );
+
     for (const p of paidPayrolls) {
       let rem = round2(p.advanceRecovery);
       const pStart = p.payrollStartDate || '';
@@ -1387,10 +1405,19 @@ export function reconcileAdvancesAgainstPaidPayrolls(params: {
           ? `Payroll ${p.payrollStartDate} to ${p.payrollEndDate}`
           : `Payroll ${p.month}`;
 
-      const allocatePass = (enforceCutoff: boolean) => {
+      const allocatePass = (mode: 'strict_unreserved' | 'strict_all' | 'overflow') => {
         for (const adv of sortedAdvances) {
           if (rem <= 0) break;
-          if (enforceCutoff && !isAdvanceEligibleForPeriod(adv, pStart, cutoff)) continue;
+          if (mode !== 'overflow' && !isAdvanceEligibleForPeriod(adv, pStart, cutoff)) continue;
+          if (mode === 'strict_unreserved') {
+            const targetEnd = (adv.targetPayrollEndDate || '').trim();
+            const isExplicitlyReservedForEarlierUnpaid =
+              Boolean(targetEnd) &&
+              Boolean(pStart) &&
+              targetEnd < pStart &&
+              unpaidCycleEndDates.has(targetEnd);
+            if (isExplicitlyReservedForEarlierUnpaid) continue;
+          }
           const manual = manualById.get(adv.id) ?? 0;
           const already = expectedPayrollById.get(adv.id) ?? 0;
           const avail = Math.max(0, round2(adv.amount - manual - already));
@@ -1413,11 +1440,15 @@ export function reconcileAdvancesAgainstPaidPayrolls(params: {
         }
       };
 
-      // Pass 1: Strict period cutoff
-      allocatePass(true);
+      // Pass 1A: Strict period cutoff, avoiding advances explicitly reserved for an earlier unpaid cycle
+      allocatePass('strict_unreserved');
+      // Pass 1B: Remaining strict period cutoff advances (if paid payroll still has unallocated deduction)
+      if (rem > 0.005) {
+        allocatePass('strict_all');
+      }
       // Pass 2: Historical overflow (only if paid payroll actually deducted more than cutoff advances)
       if (rem > 0.005) {
-        allocatePass(false);
+        allocatePass('overflow');
       }
     }
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle,
@@ -117,6 +117,9 @@ interface DisplayPayrollRow {
   attendanceCount: number;
   previousBalanceTotal?: number;
   totalPayableInclPrev?: number;
+  effectiveStatus?: PayrollStatus;
+  paymentSummary?: import('../services/paymentService').PayrollPaymentSummary | null;
+  carriedCycleCount?: number;
 }
 
 const AVATAR_GRADIENTS = [
@@ -383,12 +386,13 @@ export const PayrollView: React.FC = () => {
         settings,
         referenceDateISO: todayISO,
       });
+      const currentPaySummary = sched.selectedPayroll
+        ? getPayrollPaymentSummary(sched.selectedPayroll, salaryPayments, prevBal.totalBalance)
+        : null;
       const currentCycleNet = sched.selectedPayroll
         ? sched.selectedPayroll.netSalary
         : previewRecord.netSalary;
-      const currentCyclePaid = sched.selectedPayroll
-        ? getPayrollPaymentSummary(sched.selectedPayroll, salaryPayments).totalPaid
-        : 0;
+      const currentCyclePaid = currentPaySummary?.totalPaid ?? 0;
       const totalPayableInclPrev =
         Math.round((currentCycleNet - currentCyclePaid + prevBal.totalBalance) * 100) / 100;
 
@@ -404,14 +408,16 @@ export const PayrollView: React.FC = () => {
         attendanceCount: sched.attendanceCountInSelected,
         previousBalanceTotal: prevBal.totalBalance,
         totalPayableInclPrev,
+        effectiveStatus: currentPaySummary?.effectiveStatus ?? sched.selectedPayroll?.status,
+        paymentSummary: currentPaySummary,
       };
     });
   }, [employeeSchedules, attendance, leaves, advances, payrolls, salaryPayments, settings, todayISO]);
 
-  // Build statement rows for historical/all payroll records
+  // Build statement rows for historical/all payroll records — fully synced with prior-month carry-forward credits
   const statementRows = useMemo<DisplayPayrollRow[]>(() => {
     const empMap = new Map(employees.map((e) => [e.id, e]));
-    return payrolls
+    const rawRows = payrolls
       .map((p): DisplayPayrollRow | null => {
         const emp = empMap.get(p.employeeId);
         if (!emp) return null;
@@ -433,6 +439,21 @@ export const PayrollView: React.FC = () => {
             isEnded: true,
             isEndingSoon: false,
           };
+        const prevBal = computeEmployeePreviousBalance({
+          employee: emp,
+          targetCycleStartDate: p.payrollStartDate || matchedCycle.startDate,
+          payrolls,
+          salaryPayments,
+          attendanceRecords: attendance,
+          approvedLeaves: leaves,
+          settings,
+          referenceDateISO: todayISO,
+        });
+        const paySummary = getPayrollPaymentSummary(p, salaryPayments, prevBal.totalBalance);
+        const effStatus = paySummary.effectiveStatus;
+        const totalPayableInclPrev =
+          Math.round((p.netSalary - paySummary.totalPaid + prevBal.totalBalance) * 100) / 100;
+
         return {
           key: p.id,
           employee: emp,
@@ -440,8 +461,11 @@ export const PayrollView: React.FC = () => {
           payroll: p,
           previewRecord: p,
           dueDate: matchedCycle.dueDate || p.payrollEndDate,
-          dueLabel: p.status === 'paid' && p.paymentDate ? `Paid ${formatShortDate(p.paymentDate)}` : p.status.toUpperCase(),
-          endingSoonOrDue: p.status === 'draft',
+          dueLabel:
+            effStatus === 'paid' && (paySummary.lastPaymentDate || p.paymentDate)
+              ? `Paid ${formatShortDate(paySummary.lastPaymentDate || p.paymentDate)}`
+              : effStatus.toUpperCase(),
+          endingSoonOrDue: effStatus === 'draft',
           attendanceCount:
             p.presentDays +
             p.absentDays +
@@ -449,12 +473,104 @@ export const PayrollView: React.FC = () => {
             p.paidLeaveDays +
             (p.medicalLeaveDays || 0) +
             p.unpaidLeaveDays,
+          previousBalanceTotal: prevBal.totalBalance,
+          totalPayableInclPrev,
+          effectiveStatus: effStatus,
+          paymentSummary: paySummary,
         };
       })
       .filter((r): r is DisplayPayrollRow => r !== null);
-  }, [payrolls, employees, employeeSchedules]);
 
-  // Live KPI stats computed strictly from actual payroll & payment records
+    // Mark any strictly earlier cycle as settled ('paid') if a later cycle for the same employee
+    // is already Paid and brought the employee's cumulative running balance to <= 0.
+    const byEmp = new Map<string, DisplayPayrollRow[]>();
+    for (const r of rawRows) {
+      const list = byEmp.get(r.employee.id) || [];
+      list.push(r);
+      byEmp.set(r.employee.id, list);
+    }
+    const absorbedIds = new Set<string>();
+    for (const list of byEmp.values()) {
+      const chrono = [...list].sort((a, b) =>
+        (a.cycle.startDate || '').localeCompare(b.cycle.startDate || '')
+      );
+      let settledThrough = -1;
+      for (let i = 0; i < chrono.length; i++) {
+        if (
+          chrono[i].effectiveStatus === 'paid' &&
+          (chrono[i].totalPayableInclPrev ?? 0) <= 0.005
+        ) {
+          settledThrough = i;
+        }
+      }
+      for (let i = 0; i < settledThrough; i++) {
+        if (chrono[i].effectiveStatus !== 'paid') {
+          absorbedIds.add(chrono[i].key);
+        }
+      }
+    }
+
+    if (absorbedIds.size === 0) return rawRows;
+    return rawRows.map((r) =>
+      absorbedIds.has(r.key)
+        ? {
+            ...r,
+            effectiveStatus: 'paid' as PayrollStatus,
+            dueLabel: 'Settled in later cycle',
+            endingSoonOrDue: false,
+          }
+        : r
+    );
+  }, [payrolls, employees, employeeSchedules, salaryPayments, attendance, leaves, settings, todayISO]);
+
+  // Consolidate multiple unpaid/approved cycles of the same employee into 1 latest card
+  // because all earlier balances are already carried forward into that employee's latest cycle.
+  const consolidateLatestByEmployee = useCallback((rows: DisplayPayrollRow[]): DisplayPayrollRow[] => {
+    const grouped = new Map<string, DisplayPayrollRow[]>();
+    for (const r of rows) {
+      const list = grouped.get(r.employee.id) || [];
+      list.push(r);
+      grouped.set(r.employee.id, list);
+    }
+    const consolidated: DisplayPayrollRow[] = [];
+    for (const list of grouped.values()) {
+      list.sort((a, b) =>
+        (b.cycle.endDate || b.cycle.startDate || '').localeCompare(
+          a.cycle.endDate || a.cycle.startDate || ''
+        )
+      );
+      const latest = list[0];
+      consolidated.push({
+        ...latest,
+        carriedCycleCount: list.length - 1,
+      });
+    }
+    return consolidated.sort((a, b) =>
+      (b.cycle.endDate || '').localeCompare(a.cycle.endDate || '')
+    );
+  }, []);
+
+  const consolidatedPendingRows = useMemo(() => {
+    const pendingStatements = statementRows.filter(
+      (r) =>
+        r.payroll &&
+        (r.effectiveStatus === 'draft' ||
+          r.effectiveStatus === 'under_review' ||
+          r.effectiveStatus === 'payment_pending' ||
+          r.effectiveStatus === 'partially_paid')
+    );
+    const dueUngenerated = currentCycleRows.filter((r) => !r.payroll);
+    return consolidateLatestByEmployee([...pendingStatements, ...dueUngenerated]);
+  }, [statementRows, currentCycleRows, consolidateLatestByEmployee]);
+
+  const consolidatedApprovedRows = useMemo(() => {
+    const approvedStatements = statementRows.filter(
+      (r) => r.payroll && r.effectiveStatus && isPayrollApprovedForPayment(r.effectiveStatus)
+    );
+    return consolidateLatestByEmployee(approvedStatements);
+  }, [statementRows, consolidateLatestByEmployee]);
+
+  // Live KPI stats computed strictly from actual payroll & payment records (100% synced with all tabs)
   const overviewStats = useMemo(() => {
     const totals = computePayrollDashboardTotals({
       payrolls,
@@ -471,9 +587,10 @@ export const PayrollView: React.FC = () => {
       })),
     });
 
-    const draftPayrolls = payrolls.filter((p) => isPayrollEditableStatus(p.status));
-    const approvedPayrolls = payrolls.filter((p) => isPayrollApprovedForPayment(p.status));
-    const paidPayrolls = payrolls.filter((p) => p.status === 'paid');
+    const draftStatements = statementRows.filter(
+      (r) => r.effectiveStatus && isPayrollEditableStatus(r.effectiveStatus)
+    );
+    const paidStatements = statementRows.filter((r) => r.effectiveStatus === 'paid');
     const ungeneratedRows = currentCycleRows.filter((r) => !r.payroll);
     const activePaymentCount = salaryPayments.filter((pm) => pm.status !== 'reversed').length;
     const activeAdvancesList = advances.filter(
@@ -489,26 +606,33 @@ export const PayrollView: React.FC = () => {
       salaryPaid: totals.salaryPaid,
       activeAdvancesTotal,
       activeAdvancesCount: activeAdvancesList.length,
-      draftCount: draftPayrolls.length,
-      approvedCount: approvedPayrolls.length,
-      paidCount: paidPayrolls.length,
+      draftCount: draftStatements.length,
+      approvedCount: consolidatedApprovedRows.length,
+      paidCount: paidStatements.length,
       ungeneratedCount: ungeneratedRows.length,
       activePaymentCount,
-      pendingBadgeCount:
-        draftPayrolls.length +
-        payrolls.filter((p) => p.status === 'payment_pending' || p.status === 'partially_paid').length +
-        ungeneratedRows.filter((r) => r.endingSoonOrDue).length,
+      pendingBadgeCount: consolidatedPendingRows.filter(
+        (r) => Boolean(r.payroll) || r.endingSoonOrDue
+      ).length,
     };
-  }, [payrolls, salaryPayments, advances, currentCycleRows]);
+  }, [
+    payrolls,
+    salaryPayments,
+    advances,
+    currentCycleRows,
+    statementRows,
+    consolidatedApprovedRows,
+    consolidatedPendingRows,
+  ]);
 
-  // Rows displayed in the Overview list based on active filter tab
+  // Rows displayed in the Overview list based on active filter tab (100% synced via effectiveStatus)
   const displayedOverviewRows = useMemo(() => {
     let list: DisplayPayrollRow[] = [];
 
     if (overviewTab === 'overview') {
       // Sort: Partially Paid / Payment Pending / Approved / Under Review / Due soon first, then Paid
       const priority = (r: DisplayPayrollRow) => {
-        const st = r.payroll?.status;
+        const st = r.effectiveStatus || r.payroll?.status;
         if (st === 'partially_paid' || st === 'payment_pending') return 0;
         if (st === 'approved') return 1;
         if (!r.payroll && r.endingSoonOrDue) return 2;
@@ -523,20 +647,11 @@ export const PayrollView: React.FC = () => {
     } else if (overviewTab === 'generate') {
       list = currentCycleRows.filter((r) => !r.payroll);
     } else if (overviewTab === 'pending') {
-      const pendingStatements = statementRows.filter(
-        (r) =>
-          r.payroll &&
-          (r.payroll.status === 'draft' ||
-            r.payroll.status === 'under_review' ||
-            r.payroll.status === 'payment_pending' ||
-            r.payroll.status === 'partially_paid')
-      );
-      const dueUngenerated = currentCycleRows.filter((r) => !r.payroll);
-      list = [...pendingStatements, ...dueUngenerated];
+      list = consolidatedPendingRows;
     } else if (overviewTab === 'approved') {
-      list = statementRows.filter((r) => r.payroll && isPayrollApprovedForPayment(r.payroll.status));
+      list = consolidatedApprovedRows;
     } else if (overviewTab === 'paid') {
-      list = statementRows.filter((r) => r.payroll?.status === 'paid');
+      list = statementRows.filter((r) => r.payroll && r.effectiveStatus === 'paid');
     }
 
     const q = overviewSearch.trim().toLowerCase();
@@ -548,7 +663,15 @@ export const PayrollView: React.FC = () => {
         r.employee.designation.toLowerCase().includes(q) ||
         r.employee.department.toLowerCase().includes(q)
     );
-  }, [overviewTab, currentCycleRows, statementRows, showAllDueList, overviewSearch]);
+  }, [
+    overviewTab,
+    currentCycleRows,
+    statementRows,
+    consolidatedPendingRows,
+    consolidatedApprovedRows,
+    showAllDueList,
+    overviewSearch,
+  ]);
 
   // Active employee detail context for Screen 2
   const detailContext = useMemo(() => {
@@ -617,8 +740,15 @@ export const PayrollView: React.FC = () => {
         empEligibleActiveAdvances.reduce((sum, a) => sum + a.outstandingBalance, 0) * 100
       ) / 100;
     const empSettledPeriodAdvances = empPeriodAdvances.filter(
-      (a) => a.status === 'settled' && a.approvalStatus !== 'rejected' && a.recoveredAmount > 0
+      (a) => a.approvalStatus !== 'rejected' && a.recoveredAmount > 0.005
     );
+    const empTotalRecoveredInPeriod =
+      Math.round(
+        empSettledPeriodAdvances.reduce(
+          (sum, a) => sum + Math.max(0, a.amount - a.outstandingBalance),
+          0
+        ) * 100
+      ) / 100;
     const empReopenablePeriodAmount =
       Math.round(
         empSettledPeriodAdvances.reduce((sum, a) => {
@@ -698,12 +828,46 @@ export const PayrollView: React.FC = () => {
         (draftOther !== record.otherDeductions || draftAdvance !== record.advanceRecovery)
     );
 
+    const previousBalance = computeEmployeePreviousBalance({
+      employee,
+      targetCycleStartDate: cycleStart,
+      payrolls,
+      salaryPayments,
+      attendanceRecords: attendance,
+      approvedLeaves: leaves,
+      settings,
+      referenceDateISO: todayISO,
+    });
+
     const paymentSummary = record
-      ? getPayrollPaymentSummary(record, salaryPayments)
+      ? getPayrollPaymentSummary(record, salaryPayments, previousBalance.totalBalance)
       : {
           approvedAmount: Math.max(0, liveBalance),
+          priorCreditApplied:
+            previousBalance.totalBalance < -0.005
+              ? Math.round(Math.abs(previousBalance.totalBalance) * 100) / 100
+              : 0,
+          effectiveTargetAmount: Math.max(
+            0,
+            Math.round(
+              (Math.max(0, liveBalance) -
+                (previousBalance.totalBalance < -0.005
+                  ? Math.abs(previousBalance.totalBalance)
+                  : 0)) *
+                100
+            ) / 100
+          ),
           totalPaid: 0,
-          remainingBalance: Math.max(0, liveBalance),
+          remainingBalance: Math.max(
+            0,
+            Math.round(
+              (Math.max(0, liveBalance) -
+                (previousBalance.totalBalance < -0.005
+                  ? Math.abs(previousBalance.totalBalance)
+                  : 0)) *
+                100
+            ) / 100
+          ),
           extraPaidAmount: 0,
           activePayments: [],
           reversedPayments: [],
@@ -715,17 +879,6 @@ export const PayrollView: React.FC = () => {
           lastPaymentMethod: '' as const,
           lastTransactionRef: '',
         };
-
-    const previousBalance = computeEmployeePreviousBalance({
-      employee,
-      targetCycleStartDate: cycleStart,
-      payrolls,
-      salaryPayments,
-      attendanceRecords: attendance,
-      approvedLeaves: leaves,
-      settings,
-      referenceDateISO: todayISO,
-    });
 
     const totalPayableInclPrev =
       Math.round((liveBalance - paymentSummary.totalPaid + previousBalance.totalBalance) * 100) / 100;
@@ -750,6 +903,7 @@ export const PayrollView: React.FC = () => {
       empActiveAdvancesTotal,
       empEligibleActiveAdvancesTotal,
       empSettledPeriodAdvances,
+      empTotalRecoveredInPeriod,
       empReopenablePeriodAmount,
       empAdvanceLedger,
       empTotalAdvancesGiven,
@@ -1060,7 +1214,11 @@ export const PayrollView: React.FC = () => {
     }
   };
 
-  const renderStatusPill = (record: PayrollRecord | null, balance: number) => {
+  const renderStatusPill = (
+    record: PayrollRecord | null,
+    balance: number,
+    overrideStatus?: PayrollStatus
+  ) => {
     if (!record) {
       return (
         <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FFE4EA] text-[#D92D5C] dark:bg-rose-950/70 dark:text-rose-300">
@@ -1068,7 +1226,8 @@ export const PayrollView: React.FC = () => {
         </span>
       );
     }
-    switch (record.status) {
+    const displayStatus = overrideStatus || record.status;
+    switch (displayStatus) {
       case 'paid':
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#D1FAE5] text-[#047857] dark:bg-emerald-950/70 dark:text-emerald-300">
@@ -1588,6 +1747,7 @@ export const PayrollView: React.FC = () => {
       empActiveAdvancesTotal,
       empEligibleActiveAdvancesTotal,
       empSettledPeriodAdvances,
+      empTotalRecoveredInPeriod,
       empReopenablePeriodAmount,
       empAdvanceLedger,
       empTotalAdvancesGiven,
@@ -1623,15 +1783,19 @@ export const PayrollView: React.FC = () => {
     const medicalLeaveDays = displayRecord.medicalLeaveDays ?? breakdown.medicalLeaveDays ?? 0;
     const totalLeaveDays =
       displayRecord.paidLeaveDays + medicalLeaveDays + displayRecord.unpaidLeaveDays;
+    const effectiveRecordStatus = record ? paymentSummary.effectiveStatus : undefined;
     const canMarkSalaryPaid = Boolean(
-      canManage && record && isPayrollApprovedForPayment(record.status)
+      canManage && record && isPayrollApprovedForPayment(effectiveRecordStatus || record.status)
     );
     const latestActivePayment =
       paymentSummary.activePayments[paymentSummary.activePayments.length - 1] || null;
     const paidPercent =
-      paymentSummary.approvedAmount > 0
-        ? Math.min(100, Math.round((paymentSummary.totalPaid / paymentSummary.approvedAmount) * 100))
-        : record?.status === 'paid'
+      paymentSummary.effectiveTargetAmount > 0
+        ? Math.min(
+            100,
+            Math.round((paymentSummary.totalPaid / paymentSummary.effectiveTargetAmount) * 100)
+          )
+        : effectiveRecordStatus === 'paid'
         ? 100
         : 0;
 
@@ -1868,7 +2032,7 @@ export const PayrollView: React.FC = () => {
             </div>
           </div>
           <div className="shrink-0 self-start">
-            {renderStatusPill(record, liveBalance)}
+            {renderStatusPill(record, liveBalance, effectiveRecordStatus)}
           </div>
         </div>
 
@@ -2138,9 +2302,15 @@ export const PayrollView: React.FC = () => {
               className="sm:col-span-8 w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-[#16A34A] to-[#15803D] hover:opacity-95 active:scale-[0.99] transition-all text-white font-display font-extrabold text-sm sm:text-base shadow-[0_8px_20px_rgba(22,163,74,0.34)] flex items-center justify-center gap-2.5"
             >
               <Banknote className="w-5 h-5 shrink-0" />
-              <span>Mark Salary as Paid</span>
+              <span>
+                {isExtraPaid && payableButtonAmount === 0
+                  ? 'Settle Cycle (Carry Extra Paid)'
+                  : 'Mark Salary as Paid'}
+              </span>
               <span className="px-2 py-0.5 rounded-lg bg-white/20 text-xs font-extrabold tabular-nums">
-                {formatINR(payableButtonAmount)}
+                {isExtraPaid && payableButtonAmount === 0
+                  ? `₹0 · −${formatINR(Math.abs(heroAmount))} adv`
+                  : formatINR(payableButtonAmount)}
               </span>
             </button>
             <button
@@ -2152,7 +2322,7 @@ export const PayrollView: React.FC = () => {
               <span>Pay Advance</span>
             </button>
           </div>
-        ) : record && record.status === 'paid' ? (
+        ) : record && effectiveRecordStatus === 'paid' ? (
           <div className="rounded-2xl bg-gradient-to-r from-[#E2FDE9] to-[#D1FAE5] dark:from-emerald-950/60 dark:to-emerald-900/40 border border-emerald-200 dark:border-emerald-800 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-[#16A34A] text-white flex items-center justify-center shrink-0">
@@ -2229,9 +2399,15 @@ export const PayrollView: React.FC = () => {
               className="sm:col-span-8 w-full py-3.5 px-5 rounded-2xl bg-gradient-to-r from-[#16A34A] to-[#15803D] hover:opacity-95 active:scale-[0.99] transition-all text-white font-display font-extrabold text-sm sm:text-base shadow-[0_8px_20px_rgba(22,163,74,0.34)] flex items-center justify-center gap-2.5"
             >
               <Banknote className="w-5 h-5 shrink-0" />
-              <span>Mark Salary as Paid</span>
+              <span>
+                {isExtraPaid && draftPayableButtonAmount === 0
+                  ? 'Settle Cycle (Carry Extra Paid)'
+                  : 'Mark Salary as Paid'}
+              </span>
               <span className="px-2 py-0.5 rounded-lg bg-white/20 text-xs font-extrabold tabular-nums">
-                {formatINR(draftPayableButtonAmount)}
+                {isExtraPaid && draftPayableButtonAmount === 0
+                  ? `₹0 · −${formatINR(Math.abs(heroAmount))} adv`
+                  : formatINR(draftPayableButtonAmount)}
               </span>
             </button>
             <button
@@ -2598,23 +2774,27 @@ export const PayrollView: React.FC = () => {
                               <HandCoins className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                               <span>Salary Advance</span>
                             </label>
-                            {empEligibleActiveAdvancesTotal > 0 && (
+                            {(empEligibleActiveAdvancesTotal > 0 || empTotalRecoveredInPeriod > 0) && (
                               <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] text-amber-700 dark:text-amber-300 font-semibold">
                                 <span>
-                                  Eligible up to {formatShortDate(cycleEnd)}:{' '}
+                                  Eligible active up to {formatShortDate(cycleEnd)}:{' '}
                                   {formatINR(empEligibleActiveAdvancesTotal)}
+                                  {empTotalRecoveredInPeriod > 0 && record?.status !== 'paid'
+                                    ? ` · ${formatINR(empTotalRecoveredInPeriod)} already settled`
+                                    : ''}
                                 </span>
-                                {Number(detailAdvanceDraft) !== empEligibleActiveAdvancesTotal && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setDetailAdvanceDraft(String(empEligibleActiveAdvancesTotal))
-                                    }
-                                    className="px-1.5 py-0.2 rounded-md bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 hover:underline font-bold"
-                                  >
-                                    Apply full
-                                  </button>
-                                )}
+                                {empEligibleActiveAdvancesTotal > 0 &&
+                                  Number(detailAdvanceDraft) !== empEligibleActiveAdvancesTotal && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setDetailAdvanceDraft(String(empEligibleActiveAdvancesTotal))
+                                      }
+                                      className="px-1.5 py-0.2 rounded-md bg-amber-100 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 hover:underline font-bold"
+                                    >
+                                      Apply full
+                                    </button>
+                                  )}
                               </div>
                             )}
                           </div>
@@ -2807,21 +2987,28 @@ export const PayrollView: React.FC = () => {
                     </>
                   )}
 
-                  {/* Helpful explanation & 1-tap recovery when advances dated in this cycle are already marked Settled */}
-                  {empReopenablePeriodAmount > 0 &&
-                    effectiveAdvance === 0 &&
+                  {/* Helpful explanation & 1-tap recovery whenever advances assigned to this unpaid cycle are already marked Settled or partially Recovered */}
+                  {empTotalRecoveredInPeriod > 0 &&
                     record?.status !== 'paid' && (
                       <div className="rounded-2xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/70 p-2.5 space-y-2">
                         <div className="flex items-start gap-2 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
                           <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                           <span>
                             <strong className="font-mono tabular-nums">
-                              {formatINR(empReopenablePeriodAmount)}
+                              {formatINR(empTotalRecoveredInPeriod)}
                             </strong>{' '}
-                            in advances from this period ({empSettledPeriodAdvances.length}{' '}
-                            {empSettledPeriodAdvances.length === 1 ? 'entry' : 'entries'}) are
-                            already marked <strong>Settled</strong> (recovered in an earlier paid
-                            payroll or prior run), so ₹0 was adjusted here.
+                            across {empSettledPeriodAdvances.length}{' '}
+                            {empSettledPeriodAdvances.length === 1 ? 'advance' : 'advances'} in this
+                            cycle is already marked <strong>Settled / Recovered</strong>, so only
+                            the remaining{' '}
+                            <strong className="font-mono tabular-nums">
+                              {formatINR(empEligibleActiveAdvancesTotal)}
+                            </strong>{' '}
+                            active balance was auto-deducted (out of{' '}
+                            <strong className="font-mono tabular-nums">
+                              {formatINR(empPeriodAdvancesTotal)}
+                            </strong>{' '}
+                            assigned).
                           </span>
                         </div>
                         {canManage && paymentSummary.totalPaid === 0 && (
@@ -2831,11 +3018,14 @@ export const PayrollView: React.FC = () => {
                             onClick={async () => {
                               setReopeningAdvances(true);
                               try {
+                                const needsManualReset =
+                                  empTotalRecoveredInPeriod - empReopenablePeriodAmount > 0.005;
                                 const res = await reopenPeriodAdvances(
                                   employee.id,
                                   cycleStart,
                                   cycleEnd,
-                                  record?.id
+                                  record?.id,
+                                  { includeManualSettlements: needsManualReset }
                                 );
                                 if (res.updatedPayroll) {
                                   setDetailAdvanceDraft(String(res.updatedPayroll.advanceRecovery));
@@ -2850,7 +3040,7 @@ export const PayrollView: React.FC = () => {
                             <span>
                               {reopeningAdvances
                                 ? 'Reopening Period Advances…'
-                                : `Reopen ${formatINR(empReopenablePeriodAmount)} & Apply to This Payroll`}
+                                : `Reopen ${formatINR(empTotalRecoveredInPeriod)} & Include in This Payroll`}
                             </span>
                           </button>
                         )}
@@ -3148,23 +3338,23 @@ export const PayrollView: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-700/60 text-[11px]">
-                          <div className="text-slate-600 dark:text-slate-300 font-medium">
-                            <span>Recovered: </span>
-                            <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
-                              {formatINR(adv.recoveredAmount)}
-                            </span>
-                            {adv.monthlyRecoveryAmount > 0 &&
-                              adv.monthlyRecoveryAmount < adv.amount && (
-                                <span className="text-slate-400">
-                                  {' '}
-                                  · {formatINR(adv.monthlyRecoveryAmount)}/mo
-                                </span>
-                              )}
-                          </div>
-                          <div className="flex items-center gap-1.5 flex-wrap justify-end shrink-0">
+                        <div className="space-y-1.5 pt-1.5 border-t border-slate-200/60 dark:border-slate-700/60 text-[11px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="text-slate-600 dark:text-slate-300 font-medium min-w-0 truncate">
+                              <span>Recovered: </span>
+                              <span className="font-mono font-bold text-emerald-700 dark:text-emerald-300">
+                                {formatINR(adv.recoveredAmount)}
+                              </span>
+                              {adv.monthlyRecoveryAmount > 0 &&
+                                adv.monthlyRecoveryAmount < adv.amount && (
+                                  <span className="text-slate-400">
+                                    {' '}
+                                    · {formatINR(adv.monthlyRecoveryAmount)}/mo
+                                  </span>
+                                )}
+                            </div>
                             <span
-                              className={`font-mono font-bold ${
+                              className={`font-mono font-bold shrink-0 ${
                                 isActiveAdv
                                   ? 'text-rose-700 dark:text-rose-300'
                                   : 'text-emerald-700 dark:text-emerald-300'
@@ -3172,9 +3362,11 @@ export const PayrollView: React.FC = () => {
                             >
                               {isActiveAdv ? `Bal: ${formatINR(adv.outstandingBalance)}` : 'Bal: ₹0'}
                             </span>
+                          </div>
 
-                            {/* Cross-month assignment action for active advances paid AFTER this cycle ended */}
-                            {isActiveAdv && isDatedAfterCycle && canManageAdvances && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {/* Cross-month assignment action for advances paid AFTER this cycle ended */}
+                            {(isActiveAdv || isAssignedHere) && isDatedAfterCycle && canManageAdvances && (
                               isPayrollPaidOrPartial ? (
                                 <span
                                   title="Reverse this paid salary payout first to adjust newer advances into this month."
@@ -3274,6 +3466,39 @@ export const PayrollView: React.FC = () => {
                                 <span>Edit</span>
                               </button>
                             )}
+
+                            {adv.recoveredAmount > 0.005 &&
+                              canManageAdvances &&
+                              !isPayrollPaidOrPartial &&
+                              !isConfirmingSettle && (
+                                <button
+                                  type="button"
+                                  disabled={reopeningAdvances}
+                                  onClick={async () => {
+                                    setReopeningAdvances(true);
+                                    try {
+                                      const res = await reopenPeriodAdvances(
+                                        employee.id,
+                                        cycleStart,
+                                        cycleEnd,
+                                        record?.id,
+                                        { includeManualSettlements: true, advanceId: adv.id }
+                                      );
+                                      if (res.updatedPayroll) {
+                                        setDetailAdvanceDraft(
+                                          String(res.updatedPayroll.advanceRecovery)
+                                        );
+                                      }
+                                    } finally {
+                                      setReopeningAdvances(false);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-200/70 text-[10px] font-bold transition-colors disabled:opacity-60"
+                                >
+                                  <RotateCcw className="w-2.5 h-2.5 shrink-0" />
+                                  <span>Reopen</span>
+                                </button>
+                              )}
 
                             {isActiveAdv && canManageAdvances && !isConfirmingSettle && (
                               <button
@@ -4460,17 +4685,24 @@ export const PayrollView: React.FC = () => {
           ) : (
             displayedOverviewRows.map((row) => {
               const cycleNetAmount = row.payroll ? row.payroll.netSalary : row.previewRecord.netSalary;
-              const isUnifiedOverviewTab = overviewTab === 'overview' || overviewTab === 'generate';
+              const effStatus = row.effectiveStatus || row.payroll?.status;
+              const rowPaySummary = row.paymentSummary || null;
               const hasPrevCarry =
-                isUnifiedOverviewTab &&
                 Math.abs(row.previousBalanceTotal || 0) >= 0.5 &&
                 row.totalPayableInclPrev !== undefined;
-              const amount = hasPrevCarry ? row.totalPayableInclPrev! : cycleNetAmount;
+              const isPaidRow = effStatus === 'paid';
+              // Show real net remaining payable (including prior-month carry-forward credits and partial payments)
+              // across Overview, Pending, and Approved tabs; on Paid tab show actual paid amount.
+              const amount = isPaidRow
+                ? rowPaySummary && rowPaySummary.totalPaid > 0
+                  ? rowPaySummary.totalPaid
+                  : cycleNetAmount
+                : hasPrevCarry
+                  ? row.totalPayableInclPrev!
+                  : rowPaySummary && effStatus === 'partially_paid'
+                    ? rowPaySummary.remainingBalance
+                    : cycleNetAmount;
               const isExtra = amount < 0;
-              const rowPaySummary =
-                row.payroll && row.payroll.status === 'partially_paid'
-                  ? getPayrollPaymentSummary(row.payroll, salaryPayments)
-                  : null;
               return (
                 <button
                   key={row.key}
@@ -4512,7 +4744,11 @@ export const PayrollView: React.FC = () => {
                       )}
                       {hasPrevCarry && (
                         <div className="text-[10px] font-bold text-sky-700 dark:text-sky-300 mt-0.5">
-                          Incl. Prev Bal{' '}
+                          {isPaidRow
+                            ? 'Prev Credit'
+                            : row.carriedCycleCount && row.carriedCycleCount > 0
+                            ? `Incl. ${row.carriedCycleCount} prior cycle${row.carriedCycleCount === 1 ? '' : 's'}`
+                            : 'Incl. Prev Bal'}{' '}
                           {(row.previousBalanceTotal || 0) > 0
                             ? `+${formatINR(row.previousBalanceTotal || 0)}`
                             : `−${formatINR(Math.abs(row.previousBalanceTotal || 0))}`}
@@ -4522,7 +4758,12 @@ export const PayrollView: React.FC = () => {
                             : formatINR(cycleNetAmount)}
                         </div>
                       )}
-                      {rowPaySummary && (
+                      {isPaidRow && row.payroll?.transactionRef === 'CARRIED_FWD_SETTLED' && (
+                        <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">
+                          Settled via carry-forward in later payout
+                        </div>
+                      )}
+                      {rowPaySummary && effStatus === 'partially_paid' && (
                         <div className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 mt-0.5">
                           Paid {formatINR(rowPaySummary.totalPaid)} · Due{' '}
                           {formatINR(rowPaySummary.remainingBalance)}
@@ -4534,7 +4775,8 @@ export const PayrollView: React.FC = () => {
                   <div className="flex items-center gap-2 shrink-0">
                     {canManage &&
                       row.payroll &&
-                      isPayrollApprovedForPayment(row.payroll.status) && (
+                      effStatus &&
+                      isPayrollApprovedForPayment(effStatus) && (
                         <span
                           role="button"
                           tabIndex={0}
@@ -4566,7 +4808,7 @@ export const PayrollView: React.FC = () => {
                         {formatINR(amount)}
                       </div>
                       <div className="mt-0.5 flex justify-end">
-                        {renderStatusPill(row.payroll, amount)}
+                        {renderStatusPill(row.payroll, amount, effStatus)}
                       </div>
                     </div>
                     <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
@@ -4640,9 +4882,11 @@ export const PayrollView: React.FC = () => {
         </div>
       </div>
 
-      {/* Salary Payment Modal when triggered directly from Payroll Overview "Pay" button */}
+      {/* Salary Payment Modal when triggered directly from any tab's "Pay" button */}
       {paymentModalRecord && (() => {
-        const matchedRow = currentCycleRows.find((r) => r.payroll?.id === paymentModalRecord.id);
+        const matchedRow =
+          statementRows.find((r) => r.payroll?.id === paymentModalRecord.id) ||
+          currentCycleRows.find((r) => r.payroll?.id === paymentModalRecord.id);
         const modalPrevBal = matchedRow?.previousBalanceTotal || 0;
         const hasPrev = Math.abs(modalPrevBal) >= 0.5 && matchedRow?.totalPayableInclPrev !== undefined;
         return (

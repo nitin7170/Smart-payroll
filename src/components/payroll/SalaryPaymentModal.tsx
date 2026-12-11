@@ -61,8 +61,8 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
   const { salaryPayments, settings, recordSalaryPayment, notify } = useApp();
 
   const summary = useMemo(
-    () => getPayrollPaymentSummary(payroll, salaryPayments),
-    [payroll, salaryPayments]
+    () => getPayrollPaymentSummary(payroll, salaryPayments, previousMonthBalance),
+    [payroll, salaryPayments, previousMonthBalance]
   );
 
   const hasPreviousCarry = Math.abs(previousMonthBalance) >= 0.5;
@@ -142,6 +142,7 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
         transactionRef,
         remarks,
         idempotencyKey,
+        previousMonthBalance,
       });
 
       if (!outcome.ok) {
@@ -293,6 +294,18 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
               </div>
             )}
 
+            {payroll.netSalary < 0 && effectiveDue <= 0.005 && (
+              <div className="rounded-2xl bg-rose-50/90 dark:bg-rose-950/45 border border-rose-200 dark:border-rose-800 p-3 text-[11px] text-rose-900 dark:text-rose-200 leading-relaxed font-medium">
+                <strong>Extra Paid Cycle ({formatINR(Math.abs(payroll.netSalary))}):</strong>{' '}
+                Advances exceed earned salary by{' '}
+                <strong className="font-mono">{formatINR(Math.abs(payroll.netSalary))}</strong>.
+                Confirming a <strong>₹0</strong> settlement marks this month Paid, settles the
+                deducted advances, and automatically carries{' '}
+                <strong className="font-mono">−{formatINR(Math.abs(payroll.netSalary))}</strong>{' '}
+                into the next salary cycle.
+              </div>
+            )}
+
             {/* Payment Amount (Auto-populated with Approved Remaining Salary, supports Partial Payment) */}
             <div>
               <div className="flex items-center justify-between mb-1">
@@ -331,6 +344,10 @@ export const SalaryPaymentModal: React.FC<SalaryPaymentModalProps> = ({
                 ) : isExtraOverpayment ? (
                   <span className="font-bold text-rose-700 dark:text-rose-300">
                     Extra Paid ({formatINR(extraPaidThisTime)}) — carries forward as −{formatINR(extraPaidThisTime)} credit in next month
+                  </span>
+                ) : payroll.netSalary < 0 && effectiveDue <= 0.005 && parsedAmount === 0 ? (
+                  <span className="font-bold text-rose-700 dark:text-rose-300">
+                    ₹0 Cash Payout — Cycle settled &amp; {formatINR(Math.abs(payroll.netSalary))} extra-paid carries forward
                   </span>
                 ) : (
                   <span className="font-semibold text-emerald-700 dark:text-emerald-300">
